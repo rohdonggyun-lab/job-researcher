@@ -14,22 +14,30 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
   const [source, setSource] = useState('')
   const [profile, setProfile] = useState('matched') // matched | all | 조건 이름
   const [status, setStatus] = useState('')
+  const [showHidden, setShowHidden] = useState(false)
 
-  const profiles = useMemo(() => [...new Set(jobs.flatMap((j) => j.profiles))], [jobs])
+  const profiles = useMemo(() => [...new Set(jobs.flatMap((j) => j.profiles.map((p) => p.name)))], [jobs])
 
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase()
     return jobs.filter(
       (j) =>
+        j.hidden === showHidden &&
         (!needle || `${j.title} ${j.company} ${j.location ?? ''}`.toLowerCase().includes(needle)) &&
         (!source || j.source === source) &&
-        (profile === 'all' || (profile === 'matched' ? j.profiles.length > 0 : j.profiles.includes(profile))) &&
+        (profile === 'all' ||
+          (profile === 'matched' ? j.profiles.length > 0 : j.profiles.some((p) => p.name === profile))) &&
         (!status || (status === 'none' ? !j.status : j.status === status)),
     )
-  }, [jobs, q, source, profile, status])
+  }, [jobs, q, source, profile, status, showHidden])
 
   async function changeStatus(j: Job, value: string) {
     await api.setApplication(j, value || null, j.memo ?? '')
+    onChange()
+  }
+
+  async function toggleHidden(j: Job) {
+    await api.setHidden(j, !j.hidden)
     onChange()
   }
 
@@ -67,6 +75,10 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
           <input type="checkbox" checked={includeClosed} onChange={(e) => setIncludeClosed(e.target.checked)} />
           마감 포함
         </label>
+        <label>
+          <input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} />
+          관심없음 처리한 공고 보기
+        </label>
         <span className="count">{shown.length}건</span>
       </div>
 
@@ -79,6 +91,7 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
             <th>지역</th>
             <th>마감</th>
             <th>상태</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -89,7 +102,11 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
               <td>
                 <a href={j.url} target="_blank" rel="noreferrer">{j.title}</a>
                 <div className="tags">
-                  {j.profiles.map((p) => <span key={p} className="tag">{p}</span>)}
+                  {j.profiles.map((p) => (
+                    <span key={p.name} className="tag" title="이 조건에 걸린 키워드">
+                      {p.name}{p.hits.length > 0 && <b> ← {p.hits.join(', ')}</b>}
+                    </span>
+                  ))}
                 </div>
               </td>
               <td>{j.location}</td>
@@ -99,6 +116,11 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
                   <option value="">-</option>
                   {statuses.map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>
+              </td>
+              <td>
+                <button className="link" onClick={() => toggleHidden(j)}>
+                  {j.hidden ? '되돌리기' : '관심없음'}
+                </button>
               </td>
             </tr>
           ))}

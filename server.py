@@ -50,12 +50,38 @@ def jobs(include_closed: bool = False):
     filters = collect.load_config()["filter"]
     db = collect.connect()
     rows = db.execute(
-        """SELECT j.*, a.status, a.memo FROM jobs j
+        """SELECT j.*, a.status, a.memo, h.id IS NOT NULL AS hidden FROM jobs j
            LEFT JOIN applications a ON a.source = j.source AND a.id = j.id
+           LEFT JOIN hidden h ON h.source = j.source AND h.id = j.id
            WHERE ? OR a.status IS NOT NULL OR j.deadline IS NULL OR j.deadline >= ?
            ORDER BY j.posted_at DESC""",
         (include_closed, date.today().isoformat())).fetchall()
-    return [{**dict(r), "profiles": [f["name"] for f in filters if collect.matches(r, f)]} for r in rows]
+    out = []
+    for r in rows:
+        hits = ((f["name"], collect.match_hits(r, f)) for f in filters)
+        # profiles: 맞은 조건과, 그 조건에서 걸린 포함 키워드 (왜 걸렸는지)
+        out.append({**dict(r), "hidden": bool(r["hidden"]),
+                    "profiles": [{"name": n, "hits": h} for n, h in hits if h is not None]})
+    return out
+
+
+class Hidden(BaseModel):
+    hidden: bool
+
+
+@app.put("/api/jobs/{source}/{job_id}/hidden")
+def set_hidden(source: str, job_id: str, body: Hidden):
+    """관심없음: 목록에서 숨기고 카톡 알림에서도 뺌."""
+    db = collect.connect()
+    if not db.execute("SELECT 1 FROM jobs WHERE source = ? AND id = ?", (source, job_id)).fetchone():
+        raise HTTPException(404, "공고 없음")
+    if body.hidden:
+        db.execute("INSERT OR IGNORE INTO hidden VALUES (?, ?, ?)",
+                   (source, job_id, datetime.now(timezone.utc).isoformat()))
+    else:
+        db.execute("DELETE FROM hidden WHERE source = ? AND id = ?", (source, job_id))
+    db.commit()
+    return {"ok": True}
 
 
 @app.put("/api/applications/{source}/{job_id}")

@@ -17,6 +17,7 @@ button {
   border-radius: 6px;
   background: #fff;
   cursor: pointer;
+  white-space: nowrap;
 }
 button:disabled { opacity: 0.6; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -25,8 +26,9 @@ input, select, textarea { padding: 6px 8px; border: 1px solid var(--line); borde
 
 header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
+  gap: 8px 24px;
   padding: 12px 24px;
   background: #fff;
   border-bottom: 1px solid var(--line);
@@ -34,7 +36,7 @@ header {
   top: 0;
   z-index: 1;
 }
-header h1 { font-size: 18px; margin: 0; }
+header h1 { font-size: 18px; margin: 0; white-space: nowrap; }
 nav { display: flex; gap: 4px; }
 .tab { border-color: transparent; }
 .tab.active { background: #e8efff; color: var(--accent); font-weight: 600; }
@@ -50,12 +52,17 @@ table { width: 100%; border-collapse: collapse; background: #fff; border: 1px so
 th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; font-size: 14px; }
 th { background: #f0f2f5; font-weight: 600; white-space: nowrap; }
 td:nth-child(5), td:nth-child(1) { white-space: nowrap; }
+td:nth-child(3) { min-width: 280px; }
+td:nth-child(2) { min-width: 100px; }
 
 .badge { font-size: 12px; padding: 2px 6px; border-radius: 4px; background: #eef0f3; }
 .badge.saramin { background: #e0ecff; color: #1d4ed8; }
 .badge.alio { background: #e7f6ec; color: #15803d; }
 .badge.narailter { background: #fdf0e1; color: #b45309; }
 .tags { margin-top: 4px; display: flex; gap: 4px; flex-wrap: wrap; }
+.tag b { font-weight: 600; color: #1f2328; }
+button.link { border: none; background: none; color: #6e7781; padding: 2px 4px; white-space: nowrap; }
+button.link:hover { color: #b42318; text-decoration: underline; }
 .tag { font-size: 12px; color: #57606a; background: #f0f2f5; border-radius: 10px; padding: 1px 8px; }
 .muted { color: #6e7781; }
 .urgent { color: #b42318; font-weight: 600; }

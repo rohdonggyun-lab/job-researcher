@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS applications (
     source TEXT, id TEXT, status TEXT, memo TEXT, updated_at TEXT,
     PRIMARY KEY (source, id)
+);
+CREATE TABLE IF NOT EXISTS hidden (
+    source TEXT, id TEXT, hidden_at TEXT,
+    PRIMARY KEY (source, id)
 );"""
 COLS = ["source", "id", "company", "title", "location", "keywords",
         "exp_min", "exp_max", "url", "posted_at", "deadline"]
@@ -52,23 +56,29 @@ def connect(db_path=DB):
     return db
 
 
-def matches(job, f):
+def match_hits(job, f):
+    """조건 f 에 맞으면 걸린 포함 키워드 목록(포함 키워드가 없으면 []), 안 맞으면 None."""
     # 회사명은 보지 않음: '과학기술정보통신부', '한국방송통신대학교' 같은 기관명이 키워드에 걸림
     text = f"{job['title']} {job['keywords'] or ''}".lower()
-    if f.get("include") and not any(k.lower() in text for k in f["include"]):
-        return False
+    hits = [k for k in f.get("include", []) if k.lower() in text]
+    if f.get("include") and not hits:
+        return None
     if any(k.lower() in text for k in f.get("exclude", [])):
-        return False
+        return None
     loc = job["location"] or ""
     if f.get("locations") and "전국" not in loc and not any(l in loc for l in f["locations"]):
-        return False
+        return None
     years = f.get("career_years")
     if years is not None:
         if job["exp_min"] is not None and years < job["exp_min"]:
-            return False
+            return None
         if job["exp_max"] is not None and years > job["exp_max"]:
-            return False
-    return True
+            return None
+    return hits
+
+
+def matches(job, f):
+    return match_hits(job, f) is not None
 
 
 def store(db, jobs, filters):
@@ -93,7 +103,9 @@ def rematch(db, filters):
 
 def pending(db):
     return [dict(r) for r in db.execute(
-        "SELECT * FROM jobs WHERE matched = 1 AND notified = 0 ORDER BY posted_at DESC")]
+        """SELECT * FROM jobs j WHERE matched = 1 AND notified = 0
+           AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.source = j.source AND h.id = j.id)
+           ORDER BY posted_at DESC""")]
 
 
 def main(db_path=DB):

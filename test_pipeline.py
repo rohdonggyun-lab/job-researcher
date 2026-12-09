@@ -34,6 +34,9 @@ class Pipeline(unittest.TestCase):
     def test_filter(self):
         self.assertEqual([collect.matches(j, FILTER) for j in saramin.parse(FAKE)],
                          [True, False, False, False])
+        # 왜 걸렸는지: 제목과 직무 키워드에서 찾은 포함 키워드
+        self.assertEqual(collect.match_hits(saramin.parse(FAKE)[0], FILTER), ["Python", "백엔드"])
+        self.assertEqual(collect.match_hits(saramin.parse(FAKE)[0], {}), [])
 
     def test_store_dedupes_and_tracks_notified(self):
         db = collect.connect(":memory:")
@@ -42,6 +45,9 @@ class Pipeline(unittest.TestCase):
         collect.store(db, jobs, [FILTER])  # 같은 공고 다시 들어와도 중복 없음
         self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 4)
         self.assertEqual([j["id"] for j in collect.pending(db)], ["1"])
+        db.execute("INSERT INTO hidden VALUES ('saramin', '1', '')")  # 관심없음은 알림에서 빠짐
+        self.assertEqual(collect.pending(db), [])
+        db.execute("DELETE FROM hidden")
         db.execute("UPDATE jobs SET notified = 1")
         self.assertEqual(collect.pending(db), [])
         collect.rematch(db, [{"include": ["인턴"]}])  # 조건이 바뀌면 matched 재계산

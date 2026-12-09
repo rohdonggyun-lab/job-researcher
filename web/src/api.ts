@@ -13,7 +13,9 @@ export type Job = {
   first_seen: string
   status: string | null
   memo: string | null
-  profiles: string[]
+  hidden: boolean
+  /** 맞은 조건과, 그 조건에서 걸린 포함 키워드 */
+  profiles: { name: string; hits: string[] }[]
 }
 
 export type Filter = {
@@ -50,6 +52,11 @@ export const api = {
     req(`/api/applications/${j.source}/${encodeURIComponent(j.id)}`, {
       method: 'PUT',
       body: JSON.stringify({ status, memo }),
+    }),
+  setHidden: (j: Job, hidden: boolean) =>
+    req(`/api/jobs/${j.source}/${encodeURIComponent(j.id)}/hidden`, {
+      method: 'PUT',
+      body: JSON.stringify({ hidden }),
     }),
   config: () => req<Config>('/api/config'),
   saveConfig: (c: Config) => req<Config>('/api/config', { method: 'PUT', body: JSON.stringify(c) }),

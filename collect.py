@@ -42,7 +42,9 @@ def load_env(path=ROOT / ".env"):
 
 
 def load_config():
-    return json.loads(CONFIG.read_text(encoding="utf-8"))
+    # config.json은 개인 조건이라 git에 없음 — 처음엔 예시 파일로 시작
+    path = CONFIG if CONFIG.exists() else ROOT / "config.example.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def save_config(cfg):

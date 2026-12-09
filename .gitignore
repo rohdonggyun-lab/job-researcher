@@ -4,3 +4,4 @@ kakao_token.json
 *.log
 __pycache__/
 .venv/
+config.json

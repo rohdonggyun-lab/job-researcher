@@ -1,0 +1,17 @@
+{
+  "notify": {
+    "kakao": false
+  },
+  "filter": [
+    {
+      "name": "예시 직무",
+      "include": ["키워드1", "키워드2"],
+      "exclude": ["제외할 말"],
+      "locations": [],
+      "career_years": null
+    }
+  ],
+  "saramin": {
+    "keywords": ["검색어"]
+  }
+}

@@ -17,7 +17,7 @@ pip install fastapi uvicorn
 cd web && npm install && npm run build
 ```
 
-`.env.example`을 `.env`로 복사한 뒤 API 키를 채웁니다.
+`.env.example`을 `.env`로 복사한 뒤 API 키를 채웁니다. 조건 파일 `config.json`은 개인 정보라 저장소에 올리지 않습니다. 없으면 `config.example.json`으로 시작하고, 조건 설정 탭에서 저장하면 만들어집니다.
 
 ## 사용법
 
@@ -53,4 +53,4 @@ cd web && npm install && npm run build
 | `server.py` | 웹 API(공고, 지원 관리, 조건, 수집)와 빌드된 화면 제공 |
 | `web/` | React 화면 |
 | `kakao.py` | 카카오톡 나에게 보내기, 토큰 발급과 갱신 |
-| `config.json` | 내 조건 |
+| `config.json` | 내 조건 (git 제외, 예시는 `config.example.json`) |

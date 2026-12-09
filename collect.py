@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import kakao
-from sources import saramin
+from sources import alio, narailter, saramin
 
 ROOT = Path(__file__).parent
-SOURCES = [saramin]
+SOURCES = [saramin, alio, narailter]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -37,7 +37,7 @@ def matches(job, f):
         return False
     if any(k.lower() in text for k in f.get("exclude", [])):
         return False
-    if f.get("locations") and not any(l in job["location"] for l in f["locations"]):
+    if f.get("locations") and "전국" not in job["location"] and not any(l in job["location"] for l in f["locations"]):
         return False
     years = f.get("career_years")
     if years is not None:

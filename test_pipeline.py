@@ -1,10 +1,11 @@
 """실제 API 없이 가짜 사람인 응답으로 수집→저장→필터→알림 메시지를 확인. `python -m unittest`"""
 import sqlite3
 import unittest
+import xml.etree.ElementTree as ET
 
 import collect
 import kakao
-from sources import saramin
+from sources import alio, narailter, saramin
 
 
 def fake_job(id, title, loc="서울 &gt; 강남구", code=2, lo=1, hi=5):
@@ -45,6 +46,40 @@ class Pipeline(unittest.TestCase):
         self.assertEqual([j["id"] for j in collect.pending(db)], ["1"])
         db.execute("UPDATE jobs SET notified = 1")
         self.assertEqual(collect.pending(db), [])
+
+    def test_alio_parse_and_filter(self):
+        data = {"resultCode": 200, "totalCount": 3, "result": [
+            {"recrutPblntSn": 264852, "instNm": "한국전력공사", "recrutPbancTtl": "2026년 신입 데이터 직원 채용",
+             "workRgnNmLst": "서울,전남", "ncsCdNmLst": "정보통신", "hireTypeNmLst": "정규직",
+             "recrutSeNm": "신입", "srcUrl": "", "pbancBgngYmd": "20261201", "pbancEndYmd": "20261215"},
+            {"recrutPblntSn": 1, "instNm": "기관", "recrutPbancTtl": "데이터 체험형", "workRgnNmLst": "서울",
+             "hireTypeNmLst": "청년인턴(체험형)", "recrutSeNm": "신입+경력"},
+            {"recrutPblntSn": 2, "instNm": "기관", "recrutPbancTtl": "데이터 경력직", "workRgnNmLst": "서울",
+             "recrutSeNm": "경력"},
+        ]}
+        jobs = alio.parse(data)
+        self.assertEqual(jobs[0]["url"], "https://job.alio.go.kr/recruitview.do?idx=264852")
+        self.assertEqual((jobs[0]["posted_at"], jobs[0]["deadline"]), ("2026-12-01", "2026-12-15"))
+        self.assertEqual([(j["exp_min"], j["exp_max"]) for j in jobs], [(0, 0), (None, None), (1, None)])
+        f = {"include": ["데이터"], "exclude": ["인턴"], "locations": ["서울"], "career_years": 0}
+        self.assertEqual([collect.matches(j, f) for j in jobs], [True, False, False])
+
+    def test_narailter_parse(self):
+        root = ET.fromstring(
+            "<response><header><resultCode>00</resultCode></header><body><items>"
+            "<item><areacode>44150</areacode><enddate>20261220</enddate><idx>401638</idx>"
+            "<insttname>공주교육대학교</insttname><regdate>20261209</regdate>"
+            "<title>전산8급 전입 희망자 모집 공고</title><type01>e01</type01><type02>g01</type02></item>"
+            "<item><areacode>00000</areacode><idx>2</idx><title>행정 채용</title></item>"
+            "<item><areacode>52000,52000</areacode><idx>3</idx><title>최종합격자 공고</title></item>"
+            "</items></body></response>")
+        jobs = narailter.parse(root)
+        self.assertEqual(len(jobs), 2)  # 합격자 공고 제외
+        j = jobs[0]
+        self.assertEqual((j["location"], j["keywords"]), ("충남", "공개경쟁채용 국가공무원"))
+        self.assertEqual((j["posted_at"], j["deadline"]), ("2026-12-09", "2026-12-20"))
+        self.assertEqual(j["url"], "https://www.gojobs.go.kr/apmView.do?empmnsn=401638")
+        self.assertTrue(collect.matches(jobs[1], {"locations": ["서울"]}))  # 전국 공고는 지역 무관 통과
 
     def test_message_fits_kakao_limit(self):
         jobs = [{"company": f"회사{i}", "title": "아주 긴 공고 제목 " * 3} for i in range(30)]

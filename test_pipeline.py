@@ -1,5 +1,4 @@
 """실제 API 없이 가짜 사람인 응답으로 수집→저장→필터→알림 메시지를 확인. `python -m unittest`"""
-import sqlite3
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -37,8 +36,7 @@ class Pipeline(unittest.TestCase):
                          [True, False, False, False])
 
     def test_store_dedupes_and_tracks_notified(self):
-        db = sqlite3.connect(":memory:")
-        db.execute(collect.SCHEMA)
+        db = collect.connect(":memory:")
         jobs = saramin.parse(FAKE)
         collect.store(db, jobs, [{"include": ["없는단어"]}, FILTER])  # 조건 중 하나만 맞아도 matched
         collect.store(db, jobs, [FILTER])  # 같은 공고 다시 들어와도 중복 없음
@@ -46,6 +44,8 @@ class Pipeline(unittest.TestCase):
         self.assertEqual([j["id"] for j in collect.pending(db)], ["1"])
         db.execute("UPDATE jobs SET notified = 1")
         self.assertEqual(collect.pending(db), [])
+        collect.rematch(db, [{"include": ["인턴"]}])  # 조건이 바뀌면 matched 재계산
+        self.assertEqual([r["id"] for r in db.execute("SELECT id FROM jobs WHERE matched = 1")], ["2"])
 
     def test_alio_parse_and_filter(self):
         data = {"resultCode": 200, "totalCount": 3, "result": [

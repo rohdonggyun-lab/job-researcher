@@ -7,3 +7,24 @@
 - 개인 비상업적 용도로만 사용하며, 수집한 데이터는 재배포하지 않습니다.
 - 스택은 Python과 SQLite이고, 대시보드로 Datasette를 씁니다.
 - 설계 결정 사항은 [DECISIONS.md](DECISIONS.md)에 정리되어 있습니다.
+
+## 사용법
+
+Python 3.11 이상이 필요합니다. 표준 라이브러리만 쓰기 때문에 따로 설치할 패키지는 없습니다.
+
+1. `.env.example`을 `.env`로 복사한 뒤 API 키를 채웁니다.
+2. `config.toml`에 원하는 조건(키워드, 제외 키워드, 지역, 경력)을 적습니다.
+3. `python kakao.py`를 실행해 카카오 로그인을 한 번 합니다. 토큰이 `kakao_token.json`에 저장됩니다.
+4. `python collect.py`를 실행하면 공고를 수집해 저장하고, 조건에 맞는 새 공고를 카톡으로 보냅니다. 카카오 설정이 아직 없으면 결과를 화면에 출력합니다.
+5. 대시보드를 보려면 `pip install datasette` 후 `datasette jobs.db`를 실행합니다.
+
+테스트는 `python -m unittest`로 실행합니다. 실제 API를 부르지 않고 가짜 응답 데이터로 확인합니다.
+
+## 구조
+
+| 파일 | 역할 |
+| --- | --- |
+| `sources/<출처>.py` | 출처마다 `fetch(config)`가 공통 형식의 공고 목록을 반환 |
+| `collect.py` | 수집, SQLite 저장(중복 제거), 조건 필터, 알림 |
+| `kakao.py` | 카카오톡 나에게 보내기, 토큰 발급과 갱신 |
+| `config.toml` | 내 조건 |

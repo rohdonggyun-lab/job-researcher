@@ -40,8 +40,8 @@ class Pipeline(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.execute(collect.SCHEMA)
         jobs = saramin.parse(FAKE)
-        collect.store(db, jobs, FILTER)
-        collect.store(db, jobs, FILTER)  # 같은 공고 다시 들어와도 중복 없음
+        collect.store(db, jobs, [{"include": ["없는단어"]}, FILTER])  # 조건 중 하나만 맞아도 matched
+        collect.store(db, jobs, [FILTER])  # 같은 공고 다시 들어와도 중복 없음
         self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 4)
         self.assertEqual([j["id"] for j in collect.pending(db)], ["1"])
         db.execute("UPDATE jobs SET notified = 1")

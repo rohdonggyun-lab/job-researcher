@@ -32,7 +32,8 @@ def load_env(path=ROOT / ".env"):
 
 
 def matches(job, f):
-    text = f"{job['title']} {job['company']} {job.get('keywords', '')}".lower()
+    # 회사명은 보지 않음: '과학기술정보통신부', '한국방송통신대학교' 같은 기관명이 키워드에 걸림
+    text = f"{job['title']} {job.get('keywords', '')}".lower()
     if f.get("include") and not any(k.lower() in text for k in f["include"]):
         return False
     if any(k.lower() in text for k in f.get("exclude", [])):
@@ -48,14 +49,14 @@ def matches(job, f):
     return True
 
 
-def store(db, jobs, f):
-    """새 공고만 넣는다. 이미 있는 (source, id)는 무시."""
+def store(db, jobs, filters):
+    """새 공고만 넣는다. 이미 있는 (source, id)는 무시. 조건 중 하나라도 맞으면 matched."""
     now = datetime.now(timezone.utc).isoformat()
     for j in jobs:
         db.execute(
             f"INSERT OR IGNORE INTO jobs ({','.join(COLS)}, first_seen, matched) "
             f"VALUES ({','.join('?' * len(COLS))}, ?, ?)",
-            [j.get(c) for c in COLS] + [now, int(matches(j, f))],
+            [j.get(c) for c in COLS] + [now, int(any(matches(j, f) for f in filters))],
         )
     db.commit()
 
@@ -74,7 +75,7 @@ def main(db_path=ROOT / "jobs.db"):
 
     for src in SOURCES:
         try:  # 출처 하나가 실패해도 나머지는 계속
-            store(db, src.fetch(cfg), cfg.get("filter", {}))
+            store(db, src.fetch(cfg), cfg["filter"])
         except Exception as e:
             print(f"[{src.__name__}] 실패: {e}", file=sys.stderr)
 

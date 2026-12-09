@@ -91,4 +91,7 @@ def main(db_path=ROOT / "jobs.db"):
 
 
 if __name__ == "__main__":
+    if sys.stdout is None:  # pythonw(작업 스케줄러, 창 없음)로 실행되면 출력을 로그 파일로
+        sys.stdout = sys.stderr = open(ROOT / "collect.log", "a", encoding="utf-8")
+        print(f"--- {datetime.now():%Y-%m-%d %H:%M}")
     main()

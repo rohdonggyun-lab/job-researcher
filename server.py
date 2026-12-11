@@ -131,5 +131,8 @@ if DIST.exists():  # npm run build 결과가 있으면 같은 주소에서 화�
 
 
 if __name__ == "__main__":
+    import sys
     import uvicorn
+    if sys.stdout is None:  # pythonw(작업 스케줄러, 창 없음)로 실행되면 출력을 로그 파일로
+        sys.stdout = sys.stderr = open(Path(__file__).parent / "server.log", "a", encoding="utf-8")
     uvicorn.run(app, host="127.0.0.1", port=8765)  # 내 PC에서만 접속 (인증 없음)

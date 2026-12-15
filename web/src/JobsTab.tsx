@@ -1,26 +1,36 @@
 import { useMemo, useState } from 'react'
 import { api, dday, fileUrl, SOURCE_NAMES, textUrl, type Job } from './api'
 
+type SortKey = 'source' | 'location' | 'deadline' | 'status'
+
 type Props = {
   jobs: Job[]
+  loading: boolean
   statuses: string[]
   includeClosed: boolean
   setIncludeClosed: (v: boolean) => void
   onChange: () => void
 }
 
-export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClosed, onChange }: Props) {
+export default function JobsTab({ jobs, loading, statuses, includeClosed, setIncludeClosed, onChange }: Props) {
   const [q, setQ] = useState('')
   const [source, setSource] = useState('')
   const [profile, setProfile] = useState('matched') // matched | all | 조건 이름
   const [status, setStatus] = useState('')
   const [showHidden, setShowHidden] = useState(false)
 
+  const [sort, setSort] = useState<{ key: SortKey; asc: boolean } | null>(null) // null = 등록일 최신순
+
   const profiles = useMemo(() => [...new Set(jobs.flatMap((j) => j.profiles.map((p) => p.name)))], [jobs])
+
+  // 같은 열을 누를 때마다 오름차순 → 내림차순 → 기본 순서
+  function toggleSort(key: SortKey) {
+    setSort((s) => (s?.key !== key ? { key, asc: true } : s.asc ? { key, asc: false } : null))
+  }
 
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase()
-    return jobs.filter(
+    const rows = jobs.filter(
       (j) =>
         j.hidden === showHidden &&
         (!needle || `${j.title} ${j.company} ${j.location ?? ''}`.toLowerCase().includes(needle)) &&
@@ -29,7 +39,29 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
           (profile === 'matched' ? j.profiles.length > 0 : j.profiles.some((p) => p.name === profile))) &&
         (!status || (status === 'none' ? !j.status : j.status === status)),
     )
-  }, [jobs, q, source, profile, status, showHidden])
+    if (!sort) return rows
+    const value = (j: Job): string | number | null =>
+      sort.key === 'source' ? SOURCE_NAMES[j.source] ?? j.source
+      : sort.key === 'location' ? j.location || null
+      : sort.key === 'deadline' ? j.deadline?.slice(0, 10) ?? null
+      : j.status ? statuses.indexOf(j.status) : null // 상태는 관심 → 지원함 → … 진행 순서대로
+    return [...rows].sort((a, b) => {
+      const va = value(a), vb = value(b)
+      if (va === vb) return 0
+      if (va === null) return 1 // 값 없는 공고(상시 마감, 상태 없음)는 방향과 상관없이 맨 뒤
+      if (vb === null) return -1
+      const c = typeof va === 'number' ? va - (vb as number) : va.localeCompare(vb as string, 'ko')
+      return sort.asc ? c : -c
+    })
+  }, [jobs, q, source, profile, status, showHidden, sort, statuses])
+
+  const SortTh = ({ k, children }: { k: SortKey; children: string }) => (
+    <th aria-sort={sort?.key === k ? (sort.asc ? 'ascending' : 'descending') : undefined}>
+      <button className="sort" onClick={() => toggleSort(k)}>
+        {children} <span aria-hidden>{sort?.key === k ? (sort.asc ? '▲' : '▼') : '↕'}</span>
+      </button>
+    </th>
+  )
 
   async function changeStatus(j: Job, value: string) {
     await api.setApplication(j, value || null, j.memo ?? '')
@@ -79,18 +111,18 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
           <input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} />
           관심없음 처리한 공고 보기
         </label>
-        <span className="count">{shown.length}건</span>
+        <span className="count">{loading ? '' : `${shown.length}건`}</span>
       </div>
 
       <table>
         <thead>
           <tr>
-            <th>출처</th>
+            <SortTh k="source">출처</SortTh>
             <th>회사·기관</th>
             <th>공고</th>
-            <th>지역</th>
-            <th>마감</th>
-            <th>상태</th>
+            <SortTh k="location">지역</SortTh>
+            <SortTh k="deadline">마감</SortTh>
+            <SortTh k="status">상태</SortTh>
             <th></th>
           </tr>
         </thead>
@@ -108,6 +140,13 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
                     </span>
                   ))}
                 </div>
+                {j.assessment && (
+                  <div className={`elig ${j.assessment.eligibility === '가능' ? 'ok' : j.assessment.eligibility === '미달' ? 'no' : 'ask'}`}>
+                    {j.assessment.eligibility === '가능' ? '지원 가능' : j.assessment.eligibility === '미달' ? '자격 미달' : '확인 필요'}
+                    {j.assessment.reason && ` · ${j.assessment.reason}`}
+                    {j.assessment.questions.length > 0 && ` (내 정보 탭에서 답하면 다시 판단해요)`}
+                  </div>
+                )}
                 {j.summary && <pre className="summary">{j.summary}</pre>}
                 {(j.files.length > 0 || j.has_text) && (
                   <div className="files">
@@ -139,7 +178,7 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
           ))}
         </tbody>
       </table>
-      {shown.length === 0 && <p className="empty">조건에 맞는 공고가 없습니다.</p>}
+      {shown.length === 0 && <p className="empty">{loading ? '불러오는 중…' : '조건에 맞는 공고가 없습니다.'}</p>}
     </section>
   )
 }

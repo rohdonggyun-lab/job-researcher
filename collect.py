@@ -40,7 +40,19 @@ CREATE TABLE IF NOT EXISTS attachments (
     source TEXT, id TEXT, name TEXT, path TEXT,
     PRIMARY KEY (source, id, name)
 );
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);"""
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS assessments (
+    source TEXT, id TEXT, eligibility TEXT, reason TEXT, questions TEXT, assessed_at TEXT,
+    PRIMARY KEY (source, id)
+);
+CREATE TABLE IF NOT EXISTS profile (question TEXT PRIMARY KEY, answer TEXT, updated_at TEXT);"""
+ASSESS_PER_RUN = 15  # 한 번 실행에 자격 판단할 공고 수 (건당 15~20초, 작업 스케줄러 10분 제한)
+# 처음 만들 때 넣는 '내 정보' 질문. 답이 비어 있으면 웹 '내 정보' 탭에 질문으로 보임
+PROFILE_SEED = ["출생 연도는?", "병역 사항은? (군필·면제·미필·해당 없음)", "최종 학력과 학위 취득일은?",
+                "전공(학과)은?", "학위를 받은 학교는 국내인가요, 해외인가요?", "경력 사항은? (회사·기간·업무)",
+                "보유 자격증은? (없으면 '없음')", "공인 어학 점수는? (없으면 '없음')",
+                "주민등록상 주소지(시·도, 시·군·구)는?", "운전면허가 있나요?",
+                "취업지원(보훈) 대상자인가요?", "장애인으로 등록되어 있나요?"]
 ATTACH_SOURCES = ("narailter", "alio")
 ATTACH_PER_RUN = 40  # 한 번 실행에 첨부를 받을 공고 수 (작업 스케줄러 10분 제한 안에서)
 ATTACH_MIN_HITS = 2  # 첨부 본문은 길어서 키워드 하나로는 잡음이 많음 → 서로 다른 키워드 2개 이상
@@ -130,8 +142,10 @@ def common_keywords(db):
 
 def with_text(db, rows):
     """공고 행들에 첨부 본문(attach_text)을 붙인 dict 목록."""
-    texts = dict(((r[0], r[1]), r[2]) for r in db.execute("SELECT source, id, text FROM details"))
-    return [{**dict(r), "attach_text": texts.get((r["source"], r["id"]))} for r in rows]
+    def text(r):
+        row = db.execute("SELECT text FROM details WHERE source = ? AND id = ?", (r["source"], r["id"])).fetchone()
+        return row[0] if row else None
+    return [{**dict(r), "attach_text": text(r)} for r in rows]
 
 
 def fetch_attachments(db, filters, limit=ATTACH_PER_RUN):
@@ -168,18 +182,65 @@ def fetch_attachments(db, filters, limit=ATTACH_PER_RUN):
     return len(rows)
 
 
-def summarize_pending(db, jobs):
-    """알림 보낼 공고 중 첨부 본문이 있고 요약이 없는 것을 요약해 저장하고, 각 job 에 summary 를 채움."""
+def profile(db):
+    """[(질문, 답)] — 답한 것만."""
+    return [tuple(r) for r in db.execute("SELECT question, answer FROM profile WHERE answer IS NOT NULL AND answer != ''")]
+
+
+def ensure_profile(db):
+    db.executemany("INSERT OR IGNORE INTO profile (question) VALUES (?)", [(q,) for q in PROFILE_SEED])
+    db.commit()
+
+
+def assess_jobs(db, filters, limit=ASSESS_PER_RUN):
+    """조건에 맞는 진행 중 공고 중 아직 판단하지 않은 것을 요약 + 자격 판단 (알림 안 보낸 것 먼저).
+    Claude 가 물은 새 질문은 '내 정보'에 빈 답으로 추가."""
+    ensure_profile(db)
+    rows = db.execute(
+        f"""SELECT j.*, d.text FROM jobs j JOIN details d USING (source, id)
+            WHERE j.matched = 1 AND (j.deadline IS NULL OR j.deadline >= date('now', 'localtime'))
+            AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.source = j.source AND h.id = j.id)
+            AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.source = j.source AND a.id = j.id)
+            ORDER BY j.notified, j.first_seen DESC LIMIT ?""", (limit,)).fetchall()
+    interests = [f["name"] for f in filters]
+    for r in rows:
+        job = dict(r)
+        try:
+            page = attach.page_text(job)
+        except Exception as e:
+            print(f"[공고 페이지 실패] {job['id']}: {e}", file=sys.stderr)
+            page = ""
+        asked = [q for (q,) in db.execute("SELECT question FROM profile")]
+        res = summary.assess(job, f"=== 공고 페이지 ===\n{page}\n\n{job['text'] or ''}", profile(db), asked, interests)
+        if not res:
+            continue  # 다음 실행 때 다시 시도
+        now = datetime.now(timezone.utc).isoformat()
+        db.execute("UPDATE details SET summary = ? WHERE source = ? AND id = ?", (res["summary"], job["source"], job["id"]))
+        db.execute("INSERT OR REPLACE INTO assessments VALUES (?, ?, ?, ?, ?, ?)",
+                   (job["source"], job["id"], res["eligibility"], res["reason"],
+                    json.dumps(res["questions"], ensure_ascii=False), now))
+        db.executemany("INSERT OR IGNORE INTO profile (question) VALUES (?)", [(q,) for q in res["questions"]])
+        db.commit()
+    return len(rows)
+
+
+def answer(db, question, text):
+    """'내 정보' 답 저장. 판단이 '확인 필요'였던 공고와 이 질문을 물은 공고는 다음 수집 때 다시 판단."""
+    db.execute("INSERT OR REPLACE INTO profile VALUES (?, ?, ?)",
+               (question, text.strip() or None, datetime.now(timezone.utc).isoformat()))
+    db.execute("""DELETE FROM assessments WHERE eligibility = '확인 필요'
+                  OR EXISTS (SELECT 1 FROM json_each(assessments.questions) WHERE value = ?)""", (question,))
+    db.commit()
+
+
+def add_assessment(db, jobs):
+    """각 job 에 summary, eligibility, reason, questions 를 채움 (카톡 메시지용)."""
     for j in jobs:
-        row = db.execute("SELECT text, summary FROM details WHERE source = ? AND id = ?", (j["source"], j["id"])).fetchone()
-        if row and row["text"] and not row["summary"]:
-            s = summary.summarize(j, row["text"])
-            if s:
-                db.execute("UPDATE details SET summary = ? WHERE source = ? AND id = ?", (s, j["source"], j["id"]))
-                db.commit()
-            j["summary"] = s
-        else:
-            j["summary"] = row["summary"] if row else None
+        row = db.execute("""SELECT d.summary, a.eligibility, a.reason, a.questions FROM jobs j
+                            LEFT JOIN details d USING (source, id) LEFT JOIN assessments a USING (source, id)
+                            WHERE j.source = ? AND j.id = ?""", (j["source"], j["id"])).fetchone()
+        j.update(summary=row["summary"], eligibility=row["eligibility"], reason=row["reason"],
+                 questions=json.loads(row["questions"] or "[]"))
 
 
 def store(db, jobs, filters):
@@ -229,9 +290,14 @@ def main(db_path=DB):
     except Exception as e:  # 첨부 단계가 실패해도 제목 매칭 알림은 나감
         errors["attachments"] = str(e)
         print(f"[첨부] 실패: {e}", file=sys.stderr)
+    try:  # 요약·자격 판단은 카톡이 꺼져 있어도 만들어 웹에 보여줌
+        print(f"자격 판단 {assess_jobs(db, cfg['filter'])}건")
+    except Exception as e:
+        errors["assess"] = str(e)
+        print(f"[자격 판단] 실패: {e}", file=sys.stderr)
     new = pending(db)
     print(f"새로 저장 {added}건, 조건에 맞는 미알림 {len(new)}건")
-    summarize_pending(db, new)  # 요약은 카톡이 꺼져 있어도 만들어 웹에 보여줌
+    add_assessment(db, new)
 
     # 카톡이 꺼져 있으면 notified 를 건드리지 않음 → 켜면 쌓인 것을 보냄
     if new and cfg.get("notify", {}).get("kakao"):

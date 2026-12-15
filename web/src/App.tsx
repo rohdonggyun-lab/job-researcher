@@ -1,23 +1,28 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, SOURCE_NAMES, type Job } from './api'
+import { api, SOURCE_NAMES, type Job, type ProfileItem } from './api'
 import JobsTab from './JobsTab'
+import ProfileTab from './ProfileTab'
 import ApplicationsTab from './ApplicationsTab'
 import ConfigTab from './ConfigTab'
 
-const TABS = ['공고', '지원 관리', '조건 설정'] as const
+const TABS = ['공고', '지원 관리', '내 정보', '조건 설정'] as const
 type Tab = (typeof TABS)[number]
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('공고')
-  const [jobs, setJobs] = useState<Job[]>([])
+  const [jobs, setJobs] = useState<Job[] | null>(null) // null = 처음 불러오는 중
   const [statuses, setStatuses] = useState<string[]>([])
   const [includeClosed, setIncludeClosed] = useState(false)
   const [collecting, setCollecting] = useState(false)
   const [message, setMessage] = useState('')
 
+  const [profile, setProfile] = useState<ProfileItem[]>([])
+
   const reload = useCallback(() => {
     api.jobs(includeClosed).then(setJobs).catch((e) => setMessage(`불러오기 실패: ${e.message}`))
+    api.profile().then(setProfile).catch((e) => setMessage(`불러오기 실패: ${e.message}`))
   }, [includeClosed])
+  const unanswered = profile.filter((p) => !p.answer).length
 
   useEffect(reload, [reload])
   useEffect(() => {
@@ -47,6 +52,7 @@ export default function App() {
           {TABS.map((t) => (
             <button key={t} className={t === tab ? 'tab active' : 'tab'} onClick={() => setTab(t)}>
               {t}
+              {t === '내 정보' && unanswered > 0 && <span className="pill" title="답할 질문">{unanswered}</span>}
             </button>
           ))}
         </nav>
@@ -60,14 +66,16 @@ export default function App() {
       <main>
         {tab === '공고' && (
           <JobsTab
-            jobs={jobs}
+            jobs={jobs ?? []}
+            loading={jobs === null}
             statuses={statuses}
             includeClosed={includeClosed}
             setIncludeClosed={setIncludeClosed}
             onChange={reload}
           />
         )}
-        {tab === '지원 관리' && <ApplicationsTab jobs={jobs} statuses={statuses} onChange={reload} />}
+        {tab === '지원 관리' && <ApplicationsTab jobs={jobs ?? []} statuses={statuses} onChange={reload} />}
+        {tab === '내 정보' && <ProfileTab items={profile} onChange={reload} />}
         {tab === '조건 설정' && <ConfigTab onSaved={reload} />}
       </main>
     </div>

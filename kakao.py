@@ -38,6 +38,13 @@ def build_job_text(j):
         kw = max((h[:-len(ATTACH_MARK)] for h in hits), key=len)  # 긴 키워드가 대개 더 구체적
         body = re.sub(r"^=== .* ===$", "", j.get("attach_text") or "", flags=re.M)  # 파일명 줄 말고 본문에서
         lines.append(f"[첨부에서 발견] …{snippet(body, kw, 25)}…")
+    elig, reason = j.get("eligibility"), j.get("reason") or ""
+    if elig == "가능":
+        lines.append(f"✅ 지원 가능 {reason}".strip())
+    elif elig == "미달":
+        lines.append(f"⛔ 자격 미달: {reason}")
+    elif elig == "확인 필요":
+        lines.append(f"❓ 확인 필요: {reason} → 웹 '내 정보'에서 답해 주세요")
     lines += (j.get("summary") or "").splitlines()
     text = ""
     for line in lines:

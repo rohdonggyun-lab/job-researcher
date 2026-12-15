@@ -22,7 +22,12 @@ export type Job = {
   files: { name: string; saved: boolean }[]
   /** 첨부 본문 글자를 볼 수 있음 */
   has_text: boolean
+  /** 내 정보와 비교한 지원 자격 판단 (조건에 맞는 공고만, 아직 안 했으면 null) */
+  assessment: { eligibility: '가능' | '미달' | '확인 필요'; reason: string; questions: string[] } | null
 }
+
+/** '내 정보' 질문과 답. asked_by: 이 질문을 물은 진행 중 공고 제목 */
+export type ProfileItem = { question: string; answer: string | null; asked_by: string[] }
 
 export const fileUrl = (j: Job, name: string) =>
   `/api/jobs/${j.source}/${encodeURIComponent(j.id)}/files/${encodeURIComponent(name)}`
@@ -71,6 +76,9 @@ export const api = {
   config: () => req<Config>('/api/config'),
   saveConfig: (c: Config) => req<Config>('/api/config', { method: 'PUT', body: JSON.stringify(c) }),
   collect: () => req<CollectResult>('/api/collect', { method: 'POST' }),
+  profile: () => req<ProfileItem[]>('/api/profile'),
+  answer: (question: string, answer: string) =>
+    req('/api/profile', { method: 'PUT', body: JSON.stringify({ question, answer }) }),
 }
 
 /** 마감일까지 남은 날 (마감일 없으면 null) */

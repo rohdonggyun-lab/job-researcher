@@ -1,4 +1,5 @@
 """웹 API + 빌드된 React 화면. 실행: python server.py → http://127.0.0.1:8765"""
+import json
 import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -59,19 +60,51 @@ def jobs(include_closed: bool = False):
            ORDER BY j.posted_at DESC""",
         (include_closed, date.today().isoformat())).fetchall()
     summaries = {(s, i): t for s, i, t in db.execute("SELECT source, id, summary FROM details WHERE summary IS NOT NULL")}
+    judged = {(r["source"], r["id"]): {"eligibility": r["eligibility"], "reason": r["reason"],
+                                       "questions": json.loads(r["questions"] or "[]")}
+              for r in db.execute("SELECT * FROM assessments")}
     files = {}
     for s, i, name, path in db.execute("SELECT * FROM attachments ORDER BY name"):
         files.setdefault((s, i), []).append({"name": name, "saved": path is not None})
     out = []
     common = collect.common_keywords(db)
-    for r in collect.with_text(db, rows):
+    # 첨부 본문 매칭은 느려서(전체 수 초) matched 로 이미 맞는다고 계산된 공고만 본문을 붙여 이유를 다시 구함
+    rows = collect.with_text(db, [r for r in rows if r["matched"]]) + [{**dict(r), "attach_text": None} for r in rows if not r["matched"]]
+    rows.sort(key=lambda r: r["posted_at"] or "", reverse=True)
+    for r in rows:
         hits = ((f["name"], collect.match_hits(r, f, common)) for f in filters)
         key = (r["source"], r["id"])
         # profiles: 맞은 조건과, 그 조건에서 걸린 포함 키워드 (왜 걸렸는지)
         out.append({**{k: v for k, v in r.items() if k != "attach_text"}, "hidden": bool(r["hidden"]),
                     "profiles": [{"name": n, "hits": h} for n, h in hits if h is not None],
-                    "summary": summaries.get(key), "files": files.get(key, []), "has_text": bool(r["attach_text"])})
+                    "summary": summaries.get(key), "files": files.get(key, []), "has_text": bool(r["attach_text"]),
+                    "assessment": judged.get(key)})
     return out
+
+
+@app.get("/api/profile")
+def get_profile():
+    """'내 정보': 질문, 답, 그 질문을 물은 진행 중 공고 제목."""
+    db = collect.connect()
+    collect.ensure_profile(db)
+    asked_by = {}
+    for title, qs in db.execute("""SELECT j.title, a.questions FROM assessments a JOIN jobs j USING (source, id)
+                                   WHERE j.deadline IS NULL OR j.deadline >= date('now', 'localtime')"""):
+        for q in json.loads(qs or "[]"):
+            asked_by.setdefault(q, []).append(title)
+    return [{"question": q, "answer": a, "asked_by": asked_by.get(q, [])}
+            for q, a in db.execute("SELECT question, answer FROM profile ORDER BY rowid")]
+
+
+class Answer(BaseModel):
+    question: str = Field(min_length=1, max_length=300)
+    answer: str = Field(default="", max_length=2000)
+
+
+@app.put("/api/profile")
+def put_profile(body: Answer):
+    collect.answer(collect.connect(), body.question, body.answer)
+    return {"ok": True}
 
 
 def _job_file(db, source, job_id, name):

@@ -35,6 +35,17 @@ def download(job):
     return out
 
 
+def page_text(job, limit=10_000):
+    """공고 페이지 본문 글자 (잡알리오는 응시자격·우대사항이 첨부가 아니라 페이지에 있음)."""
+    req = urllib.request.Request(job["url"], headers={"User-Agent": UA})
+    page = urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "replace")
+    page = re.sub(r"<(script|style)\b.*?</\1>", " ", page, flags=re.S | re.I)
+    lines = (" ".join(l.split()) for l in html.unescape(re.sub(r"<[^>]+>", "\n", page)).splitlines())
+    text = "\n".join(l for l in lines if l)
+    start = max(0, text.find(job["title"][:15]))  # 메뉴 글자 건너뛰고 공고 제목부터
+    return text[start:start + limit]
+
+
 def _links(job, page):
     if job["source"] == "narailter":  # gfn_fileDown('이름','uuid','저장구분') → downFile.do POST (세션 쿠키 필요)
         for name, uuid, gbn in re.findall(r"gfn_fileDown\('([^']*)','([^']*)','([^']*)'\)", page):

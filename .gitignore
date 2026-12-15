@@ -5,3 +5,4 @@ kakao_token.json
 __pycache__/
 .venv/
 config.json
+attachments/

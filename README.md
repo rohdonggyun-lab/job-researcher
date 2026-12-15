@@ -13,7 +13,7 @@
 Python 3.11 이상과 Node.js가 필요합니다.
 
 ```
-pip install fastapi uvicorn
+pip install fastapi uvicorn pypdf olefile
 cd web && npm install && npm run build
 ```
 
@@ -28,6 +28,10 @@ cd web && npm install && npm run build
   - **지금 수집** 버튼: 바로 한 번 수집
 - **주기 수집:** Windows 작업 스케줄러에 `pythonw collect.py`를 30분 간격으로 등록합니다. 출력은 `collect.log`에 쌓입니다.
 - **카카오톡 알림:** `python kakao.py`로 로그인을 한 번 하고, 조건 설정 탭에서 알림을 켭니다.
+- **첨부파일:** 나라일터·잡알리오 공고의 첨부(PDF/HWP/HWPX)를 수집할 때 함께 내려받아 본문 글자를 저장합니다.
+  - 제목에 키워드가 없어도 첨부 본문에 한 조건의 포함 키워드가 서로 다르게 2개 이상 나오면 조건에 맞는 공고로 봅니다. 화면과 카톡에 "(첨부)"로 표시됩니다.
+  - 조건에 맞는 공고만 원본 파일을 `attachments/`에 보관합니다. 마감 7일이 지나면 본문 글자는 지웁니다.
+- **요약:** 조건에 맞는 공고는 이 PC에 로그인된 Claude Code(`claude -p`)로 분야·자격·급여·접수·일정을 5줄로 요약해 화면과 카톡에 넣습니다. 별도 API 키 없이 구독 사용량을 씁니다. 첨부 본문은 남이 쓴 글이라 도구를 모두 끄고 실행합니다.
 - **화면 개발:** `python server.py`를 띄운 상태에서 `cd web && npm run dev`를 실행합니다. `/api` 요청은 파이썬 서버로 넘어갑니다.
 
 테스트는 `python -m unittest`로 실행합니다. 실제 API를 부르지 않고 가짜 응답 데이터로 확인합니다.

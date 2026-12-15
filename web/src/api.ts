@@ -14,9 +14,19 @@ export type Job = {
   status: string | null
   memo: string | null
   hidden: boolean
-  /** 맞은 조건과, 그 조건에서 걸린 포함 키워드 */
+  /** 맞은 조건과, 그 조건에서 걸린 포함 키워드 (첨부 본문에서 찾은 건 ' (첨부)'가 붙음) */
   profiles: { name: string; hits: string[] }[]
+  /** 구독 Claude 가 만든 첨부 요약 (조건에 맞는 공고만) */
+  summary: string | null
+  /** saved: 원본을 PC 에 보관 중이라 바로 열 수 있음 */
+  files: { name: string; saved: boolean }[]
+  /** 첨부 본문 글자를 볼 수 있음 */
+  has_text: boolean
 }
+
+export const fileUrl = (j: Job, name: string) =>
+  `/api/jobs/${j.source}/${encodeURIComponent(j.id)}/files/${encodeURIComponent(name)}`
+export const textUrl = (j: Job) => `/api/jobs/${j.source}/${encodeURIComponent(j.id)}/text`
 
 export type Filter = {
   name: string

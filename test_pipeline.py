@@ -87,6 +87,43 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(j["url"], "https://www.gojobs.go.kr/apmView.do?empmnsn=401638")
         self.assertTrue(collect.matches(jobs[1], {"locations": ["서울"]}))  # 전국 공고는 지역 무관 통과
 
+    def test_attachment_matching(self):
+        job = {"title": "직원 공개채용", "keywords": "", "location": "서울", "exp_min": None, "exp_max": None,
+               "attach_text": "=== 공고.pdf ===\n담당업무: 유튜브 채널 운영, 홍보영상 제작. 서류는 pdf 로 제출"}
+        f = {"include": ["유튜브", "홍보영상", "PD"], "exclude": ["전입"]}
+        self.assertEqual(collect.match_hits(job, f), ["유튜브 (첨부)", "홍보영상 (첨부)"])  # 'PD' 는 'pdf' 에 안 걸림
+        self.assertIsNone(collect.match_hits(job, {"include": ["유튜브", "숏폼"]}))  # 키워드 하나뿐이면 잡음으로 봄
+        self.assertIsNotNone(collect.match_hits({**job, "attach_text": job["attach_text"] + " 전입"}, f))  # 제외는 제목만
+        # 흔한 키워드(상투어)끼리만 걸리면 첨부 매칭 아님, 하나라도 드문 키워드가 있으면 매칭
+        self.assertIsNone(collect.match_hits(job, f, common={"유튜브", "홍보영상"}))
+        self.assertIsNotNone(collect.match_hits(job, f, common={"유튜브"}))
+        db = collect.connect(":memory:")
+        db.executemany("INSERT INTO details (source, id, text) VALUES ('x', ?, ?)",
+                       [(str(i), "전산 시스템" if i < 3 else "기타") for i in range(10)])
+        self.assertEqual(collect.refresh_common(db, [{"include": ["전산", "유튜브"]}]), {"전산"})
+        self.assertEqual(collect.common_keywords(db), {"전산"})
+
+    def test_attachment_text(self):
+        import io, struct, zipfile
+        import attach
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("Contents/section0.xml", '<hp:p id="1"><hp:run><hp:t>홍보 &amp; 영상</hp:t></hp:run></hp:p>')
+        self.assertEqual(attach.extract("a.hwpx", buf.getvalue()), "홍보 & 영상")
+        # HWP 문단: 표 같은 8글자 제어문자는 건너뛰고, 서로게이트 쌍(𠀀)은 한 글자로
+        para = "가".encode("utf-16-le") + struct.pack("<H", 11) + b"\0" * 14 + "𠀀나".encode("utf-16-le")
+        self.assertEqual(attach._para(para), "가𠀀나")
+        self.assertEqual(attach.extract("x.zip", b"PK"), "")
+
+    def test_job_message(self):
+        j = {"company": "기관", "title": "직원 채용", "hits": ["유튜브 (첨부)", "홍보 (첨부)"],
+             "attach_text": "주요 업무는 유튜브 채널 운영입니다", "summary": "분야: 홍보 1명\n" + "자격: 긴 줄\n" * 40}
+        text = kakao.build_job_text(j)
+        self.assertLessEqual(len(text), kakao.TEXT_LIMIT)
+        self.assertIn("[첨부에서 발견]", text)
+        self.assertIn("분야: 홍보 1명", text)
+        self.assertNotIn("[첨부에서 발견]", kakao.build_job_text({**j, "hits": ["홍보"]}))
+
     def test_message_fits_kakao_limit(self):
         jobs = [{"company": f"회사{i}", "title": "아주 긴 공고 제목 " * 3} for i in range(30)]
         text = kakao.build_text(jobs)

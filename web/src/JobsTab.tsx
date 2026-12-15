@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { api, dday, SOURCE_NAMES, type Job } from './api'
+import { api, dday, fileUrl, SOURCE_NAMES, textUrl, type Job } from './api'
 
 type Props = {
   jobs: Job[]
@@ -108,6 +108,19 @@ export default function JobsTab({ jobs, statuses, includeClosed, setIncludeClose
                     </span>
                   ))}
                 </div>
+                {j.summary && <pre className="summary">{j.summary}</pre>}
+                {(j.files.length > 0 || j.has_text) && (
+                  <div className="files">
+                    {j.files.map((f) =>
+                      f.saved ? (
+                        <a key={f.name} href={fileUrl(j, f.name)} target="_blank" rel="noreferrer">{f.name}</a>
+                      ) : (
+                        <span key={f.name} className="muted" title="원본은 공고 페이지에서 받을 수 있어요">{f.name}</span>
+                      ),
+                    )}
+                    {j.has_text && <a href={textUrl(j)} target="_blank" rel="noreferrer">본문 글자 보기</a>}
+                  </div>
+                )}
               </td>
               <td>{j.location}</td>
               <td><Deadline deadline={j.deadline} /></td>

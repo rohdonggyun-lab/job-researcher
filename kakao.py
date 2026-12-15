@@ -2,6 +2,7 @@
 import http.server
 import json
 import os
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -11,6 +12,9 @@ from pathlib import Path
 TOKEN_FILE = Path(__file__).parent / "kakao_token.json"
 REDIRECT_URI = "http://localhost:8000/callback"
 TEXT_LIMIT = 200  # 카카오 텍스트 템플릿 최대 길이
+
+
+MAX_SINGLE = 5  # 공고별로 따로 보내는 최대 개수, 나머지는 목록 한 통
 
 
 def build_text(jobs):
@@ -24,19 +28,51 @@ def build_text(jobs):
     return "\n".join(lines)[:TEXT_LIMIT]
 
 
+def build_job_text(j):
+    """공고 한 건: 제목, (첨부에서만 걸렸으면 그 문장), 요약. 넘치는 줄은 뺌."""
+    from attach import snippet
+    from collect import ATTACH_MARK
+    lines = [f"{j['company']} | {j['title']}"[:70]]
+    hits = j.get("hits") or []
+    if hits and all(h.endswith(ATTACH_MARK) for h in hits):
+        kw = max((h[:-len(ATTACH_MARK)] for h in hits), key=len)  # 긴 키워드가 대개 더 구체적
+        body = re.sub(r"^=== .* ===$", "", j.get("attach_text") or "", flags=re.M)  # 파일명 줄 말고 본문에서
+        lines.append(f"[첨부에서 발견] …{snippet(body, kw, 25)}…")
+    lines += (j.get("summary") or "").splitlines()
+    text = ""
+    for line in lines:
+        if len(text) + len(line) + 1 > TEXT_LIMIT:
+            break
+        text += ("\n" if text else "") + line
+    return text
+
+
 def send_jobs(jobs):
-    text = build_text(jobs)
+    """보낸 공고 목록을 돌려줌. 하나도 못 보내면 예외, 중간에 실패하면 거기까지 보낸 것만 돌려줌."""
+    msgs = [(build_job_text(j), j["url"], [j]) for j in jobs[:MAX_SINGLE]]
+    if jobs[MAX_SINGLE:]:
+        rest = jobs[MAX_SINGLE:]
+        msgs.append((build_text(rest), rest[0]["url"], rest))
     if not (os.environ.get("KAKAO_REST_API_KEY") and TOKEN_FILE.exists()):
-        print("[카카오 미설정 → 콘솔 출력]\n" + text)
-        return
-    # shortcut: 텍스트 템플릿이라 링크는 첫 공고 하나뿐, 실제 키로 확인 후 리스트 템플릿으로 바꿀 것
-    link = {"web_url": jobs[0]["url"], "mobile_web_url": jobs[0]["url"]}
-    template = {"object_type": "text", "text": text, "link": link, "button_title": "첫 공고 보기"}
-    res = _post("https://kapi.kakao.com/v2/api/talk/memo/default/send",
-                {"template_object": json.dumps(template, ensure_ascii=False)},
-                {"Authorization": f"Bearer {_access_token()}"})
-    if res.get("result_code") != 0:
-        raise RuntimeError(f"카카오 전송 실패: {res}")
+        print("[카카오 미설정 → 콘솔 출력]\n" + "\n\n".join(m[0] for m in msgs))
+        return jobs
+    sent = []
+    for text, url, js in msgs:
+        link = {"web_url": url, "mobile_web_url": url}
+        template = {"object_type": "text", "text": text, "link": link, "button_title": "공고 보기"}
+        try:
+            res = _post("https://kapi.kakao.com/v2/api/talk/memo/default/send",
+                        {"template_object": json.dumps(template, ensure_ascii=False)},
+                        {"Authorization": f"Bearer {_access_token()}"})
+            if res.get("result_code") != 0:
+                raise RuntimeError(f"카카오 전송 실패: {res}")
+        except RuntimeError as e:
+            if not sent:
+                raise
+            print(f"[카카오] {e} → 나머지는 다음 실행 때")
+            break
+        sent += js
+    return sent
 
 
 def _access_token():

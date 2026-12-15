@@ -5,13 +5,15 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import collect
 
 STATUSES = ["관심", "지원함", "서류합격", "면접", "최종합격", "탈락"]
-DIST = Path(__file__).parent / "web" / "dist"
+ROOT = Path(__file__).parent
+DIST = ROOT / "web" / "dist"
 
 app = FastAPI()
 collect_lock = threading.Lock()
@@ -56,13 +58,45 @@ def jobs(include_closed: bool = False):
            WHERE ? OR a.status IS NOT NULL OR j.deadline IS NULL OR j.deadline >= ?
            ORDER BY j.posted_at DESC""",
         (include_closed, date.today().isoformat())).fetchall()
+    summaries = {(s, i): t for s, i, t in db.execute("SELECT source, id, summary FROM details WHERE summary IS NOT NULL")}
+    files = {}
+    for s, i, name, path in db.execute("SELECT * FROM attachments ORDER BY name"):
+        files.setdefault((s, i), []).append({"name": name, "saved": path is not None})
     out = []
-    for r in rows:
-        hits = ((f["name"], collect.match_hits(r, f)) for f in filters)
+    common = collect.common_keywords(db)
+    for r in collect.with_text(db, rows):
+        hits = ((f["name"], collect.match_hits(r, f, common)) for f in filters)
+        key = (r["source"], r["id"])
         # profiles: 맞은 조건과, 그 조건에서 걸린 포함 키워드 (왜 걸렸는지)
-        out.append({**dict(r), "hidden": bool(r["hidden"]),
-                    "profiles": [{"name": n, "hits": h} for n, h in hits if h is not None]})
+        out.append({**{k: v for k, v in r.items() if k != "attach_text"}, "hidden": bool(r["hidden"]),
+                    "profiles": [{"name": n, "hits": h} for n, h in hits if h is not None],
+                    "summary": summaries.get(key), "files": files.get(key, []), "has_text": bool(r["attach_text"])})
     return out
+
+
+def _job_file(db, source, job_id, name):
+    row = db.execute("SELECT path FROM attachments WHERE source = ? AND id = ? AND name = ?",
+                     (source, job_id, name)).fetchone()
+    if not row or not row["path"] or not (ROOT / row["path"]).is_file():
+        raise HTTPException(404, "파일 없음")
+    return ROOT / row["path"]  # 경로는 요청값이 아니라 DB 에 저장된 값만 씀
+
+
+@app.get("/api/jobs/{source}/{job_id}/files/{name:path}")
+def job_file(source: str, job_id: str, name: str):
+    path = _job_file(collect.connect(), source, job_id, name)
+    media = "application/pdf" if path.suffix.lower() == ".pdf" else None  # PDF 는 브라우저에서 바로 열림
+    return FileResponse(path, media_type=media, filename=None if media else name,
+                        content_disposition_type="inline" if media else "attachment")
+
+
+@app.get("/api/jobs/{source}/{job_id}/text", response_class=PlainTextResponse)
+def job_text(source: str, job_id: str):
+    """첨부 본문 글자 (HWP 처럼 브라우저가 못 여는 파일을 바로 읽기용)."""
+    row = collect.connect().execute("SELECT text FROM details WHERE source = ? AND id = ?", (source, job_id)).fetchone()
+    if not row or not row["text"]:
+        raise HTTPException(404, "본문 없음")
+    return row["text"]
 
 
 class Hidden(BaseModel):

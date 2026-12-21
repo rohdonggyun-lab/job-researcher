@@ -38,6 +38,8 @@ export type Filter = {
   include: string[]
   exclude: string[]
   locations: string[]
+  /** 관심 기관: 기관명에 들어가면 키워드와 관계없이 통과 */
+  companies?: string[]
   career_years: number | null
 }
 

@@ -25,6 +25,7 @@ class Filter(BaseModel):
     include: list[str] = []
     exclude: list[str] = []
     locations: list[str] = []
+    companies: list[str] = []
     career_years: int | None = Field(default=None, ge=0, le=50)
 
 

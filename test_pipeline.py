@@ -69,6 +69,9 @@ class Pipeline(unittest.TestCase):
         self.assertEqual([(j["exp_min"], j["exp_max"]) for j in jobs], [(0, 0), (None, None), (1, None)])
         f = {"include": ["데이터"], "exclude": ["인턴"], "locations": ["서울"], "career_years": 0}
         self.assertEqual([collect.matches(j, f) for j in jobs], [True, False, False])
+        self.assertTrue(collect.matches(jobs[0], {**f, "career_years": 3}))  # 신입 공고는 경력자도 통과
+        watch = {"include": [], "companies": [jobs[2]["company"][:4]]}  # 관심 기관: 키워드·경력 무관
+        self.assertEqual([collect.matches(j, watch) for j in jobs], [j["company"] == jobs[2]["company"] for j in jobs])
 
     def test_narailter_parse(self):
         root = ET.fromstring(

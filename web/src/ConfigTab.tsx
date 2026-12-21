@@ -6,6 +6,7 @@ const LIST_FIELDS = [
   ['include', '포함 키워드', '하나라도 들어가면 통과 (제목·직무 키워드 기준)'],
   ['exclude', '제외 키워드', '하나라도 들어가면 제외'],
   ['locations', '지역', '비우면 지역 무관 (전국 공고는 항상 포함)'],
+  ['companies', '관심 기관', '기관명에 들어가면 키워드·지역·경력과 관계없이 항상 알림'],
 ] as const
 
 export default function ConfigTab({ onSaved }: { onSaved: () => void }) {
@@ -55,11 +56,11 @@ export default function ConfigTab({ onSaved }: { onSaved: () => void }) {
           {LIST_FIELDS.map(([key, label, hint]) => (
             <label key={key}>
               {label} <small>{hint} · 쉼표나 줄바꿈으로 구분</small>
-              <ListInput value={f[key]} onChange={(v) => setFilter(i, { [key]: v })} />
+              <ListInput value={f[key] ?? []} onChange={(v) => setFilter(i, { [key]: v })} />
             </label>
           ))}
           <label>
-            내 경력 연차 <small>신입은 0, 비우면 경력 무관</small>
+            내 경력 연차 <small>요구 경력이 이보다 많은 공고만 제외 (신입 공고는 항상 포함), 비우면 경력 무관</small>
             <input
               type="number"
               min={0}

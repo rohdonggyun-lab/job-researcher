@@ -90,7 +90,13 @@ def connect(db_path=DB):
 def match_hits(job, f, common=frozenset()):
     """조건 f 에 맞으면 걸린 포함 키워드 목록(포함 키워드가 없으면 []), 안 맞으면 None.
     common: 첨부 본문에 흔히 나오는 키워드 (common_keywords) — 이것만으로는 첨부 매칭으로 치지 않음."""
-    # 회사명은 보지 않음: '과학기술정보통신부', '한국방송통신대학교' 같은 기관명이 키워드에 걸림
+    if f.get("companies"):  # 관심 기관 공고는 키워드·제외·지역·경력과 관계없이 통과
+        co = [c for c in f["companies"] if c in (job["company"] or "")]
+        if co:
+            return [f"관심 기관 {c}" for c in co]
+        if not f.get("include"):
+            return None
+    # 회사명은 키워드로 보지 않음: '과학기술정보통신부', '한국방송통신대학교' 같은 기관명이 키워드에 걸림
     text = f"{job['title']} {job['keywords'] or ''}".lower()
     hits = [k for k in f.get("include", []) if k.lower() in text]
     if f.get("include") and not hits:
@@ -105,12 +111,10 @@ def match_hits(job, f, common=frozenset()):
     loc = job["location"] or ""
     if f.get("locations") and "전국" not in loc and not any(l in loc for l in f["locations"]):
         return None
+    # 요구 경력이 내 연차보다 많은 공고만 제외. 신입·경력 상한 공고는 경력자도 지원할 수 있어 통과
     years = f.get("career_years")
-    if years is not None:
-        if job["exp_min"] is not None and years < job["exp_min"]:
-            return None
-        if job["exp_max"] is not None and years > job["exp_max"]:
-            return None
+    if years is not None and job["exp_min"] is not None and years < job["exp_min"]:
+        return None
     return hits
 
 

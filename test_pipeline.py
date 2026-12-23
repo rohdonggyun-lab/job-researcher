@@ -130,22 +130,28 @@ class Pipeline(unittest.TestCase):
     def test_assessment(self):
         import summary
         from unittest import mock
-        out = '설명 {"summary": "분야: 홍보 1명", "eligibility": "확인 필요", "reason": "병역 요건", "questions": ["병역 사항은?"]} 끝'
+        out = '설명 {"summary": "분야: 홍보 1명", "relevant": true, "eligibility": "확인 필요", "reason": "병역 요건", "questions": ["병역 사항은?"]} 끝'
         self.assertEqual(summary.parse(out)["questions"], ["병역 사항은?"])
         self.assertEqual(summary.parse(out.replace("확인 필요", "가능"))["questions"], [])  # 가능이면 질문 없음
-        self.assertIsNone(summary.parse('{"summary": "x", "eligibility": "아마도"}'))
+        self.assertIsNone(summary.parse('{"summary": "x", "relevant": true, "eligibility": "아마도"}'))
+        self.assertIsNone(summary.parse(out.replace('"relevant": true, ', '')))  # 관련 여부 빠지면 실패
         self.assertIsNone(summary.parse("JSON 아님"))
 
         db = collect.connect(":memory:")
         collect.store(db, saramin.parse(FAKE), [FILTER])
         db.execute("UPDATE jobs SET source = 'alio', deadline = NULL")  # 가짜 공고 마감일은 이미 지남
         db.execute("INSERT INTO details (source, id, text) VALUES ('alio', '1', '첨부 본문')")
+        ids = lambda: [j["id"] for j in collect.pending(db)]
+        self.assertNotIn("1", ids())  # 공고문이 있는데 판단 전이면 알림 보류
         res = summary.parse(out)
         with mock.patch.object(collect.attach, "page_text", return_value="페이지"), \
              mock.patch.object(collect.summary, "assess", return_value=res) as m:
             self.assertEqual(collect.assess_jobs(db, [{**FILTER, "name": "개발"}]), 1)
             self.assertEqual(collect.assess_jobs(db, [{**FILTER, "name": "개발"}]), 0)  # 이미 판단한 공고는 다시 안 함
         self.assertIn("첨부 본문", m.call_args.args[1])
+        self.assertIn("1", ids())
+        db.execute("UPDATE assessments SET relevant = 0")  # 관심 분야 직무가 아니면 알림 안 함
+        self.assertNotIn("1", ids())
         q = "병역 사항은?"  # Claude 가 낸 새 질문은 시드 질문과 문장이 다르면 따로 추가됨
         self.assertEqual(db.execute("SELECT COUNT(*) FROM profile WHERE question LIKE '병역%'").fetchone()[0], 2)
         jobs = [{"source": "alio", "id": "1"}]

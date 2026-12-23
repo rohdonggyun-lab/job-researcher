@@ -64,6 +64,8 @@ def jobs(include_closed: bool = False):
     judged = {(r["source"], r["id"]): {"eligibility": r["eligibility"], "reason": r["reason"],
                                        "questions": json.loads(r["questions"] or "[]")}
               for r in db.execute("SELECT * FROM assessments")}
+    # Claude 가 관심 분야 직무가 아니라고 본 공고 (키워드가 공고문에 나오기만 함) → 조건에 안 맞는 것으로 표시
+    unrelated = {tuple(r) for r in db.execute("SELECT source, id FROM assessments WHERE relevant = 0")}
     files = {}
     for s, i, name, path in db.execute("SELECT * FROM attachments ORDER BY name"):
         files.setdefault((s, i), []).append({"name": name, "saved": path is not None})
@@ -73,8 +75,8 @@ def jobs(include_closed: bool = False):
     rows = collect.with_text(db, [r for r in rows if r["matched"]]) + [{**dict(r), "attach_text": None} for r in rows if not r["matched"]]
     rows.sort(key=lambda r: r["posted_at"] or "", reverse=True)
     for r in rows:
-        hits = ((f["name"], collect.match_hits(r, f, common)) for f in filters)
         key = (r["source"], r["id"])
+        hits = () if key in unrelated else ((f["name"], collect.match_hits(r, f, common)) for f in filters)
         # profiles: 맞은 조건과, 그 조건에서 걸린 포함 키워드 (왜 걸렸는지)
         out.append({**{k: v for k, v in r.items() if k != "attach_text"}, "hidden": bool(r["hidden"]),
                     "profiles": [{"name": n, "hits": h} for n, h in hits if h is not None],

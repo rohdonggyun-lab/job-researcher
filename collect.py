@@ -84,6 +84,8 @@ def connect(db_path=DB):
     db = sqlite3.connect(db_path)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
+    if "relevant" not in [c[1] for c in db.execute("PRAGMA table_info(assessments)")]:
+        db.execute("ALTER TABLE assessments ADD COLUMN relevant INTEGER")  # 1: 관심 분야 직무, 0: 단어만 나옴
     return db
 
 
@@ -206,7 +208,7 @@ def assess_jobs(db, filters, limit=ASSESS_PER_RUN):
             AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.source = j.source AND h.id = j.id)
             AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.source = j.source AND a.id = j.id)
             ORDER BY j.notified, j.first_seen DESC LIMIT ?""", (limit,)).fetchall()
-    interests = [f["name"] for f in filters]
+    interests = [f["name"] for f in filters if f.get("include")]
     for r in rows:
         job = dict(r)
         try:
@@ -220,9 +222,11 @@ def assess_jobs(db, filters, limit=ASSESS_PER_RUN):
             continue  # 다음 실행 때 다시 시도
         now = datetime.now(timezone.utc).isoformat()
         db.execute("UPDATE details SET summary = ? WHERE source = ? AND id = ?", (res["summary"], job["source"], job["id"]))
-        db.execute("INSERT OR REPLACE INTO assessments VALUES (?, ?, ?, ?, ?, ?)",
+        watched = any(c in job["company"] for f in filters for c in f.get("companies", []))  # 관심 기관은 항상 관련
+        db.execute("""INSERT OR REPLACE INTO assessments (source, id, eligibility, reason, questions, assessed_at, relevant)
+                      VALUES (?, ?, ?, ?, ?, ?, ?)""",
                    (job["source"], job["id"], res["eligibility"], res["reason"],
-                    json.dumps(res["questions"], ensure_ascii=False), now))
+                    json.dumps(res["questions"], ensure_ascii=False), now, int(res["relevant"] or watched)))
         db.executemany("INSERT OR IGNORE INTO profile (question) VALUES (?)", [(q,) for q in res["questions"]])
         db.commit()
     return len(rows)
@@ -272,6 +276,11 @@ def pending(db):
     return with_text(db, db.execute(
         """SELECT * FROM jobs j WHERE matched = 1 AND notified = 0
            AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.source = j.source AND h.id = j.id)
+           AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.source = j.source AND a.id = j.id AND a.relevant = 0)
+           -- 공고문이 있는데 아직 판단 전이면 판단(관련 여부)이 나올 때까지 알림 보류
+           -- shortcut: Claude 판단이 계속 실패하면 알림도 계속 보류됨 (collect.log 의 [판단 실패]), 잦으면 기한 두기
+           AND NOT EXISTS (SELECT 1 FROM details d WHERE d.source = j.source AND d.id = j.id AND d.text IS NOT NULL
+                           AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.source = j.source AND a.id = j.id))
            ORDER BY posted_at DESC"""))
 
 

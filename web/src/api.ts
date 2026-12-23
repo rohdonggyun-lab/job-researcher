@@ -46,6 +46,10 @@ export type Requirement = {
 /** '내 정보' 질문과 답. asked_by: 이 질문을 물은 진행 중 공고 제목 */
 export type ProfileItem = { question: string; answer: string | null; asked_by: string[] }
 
+/** 내 서류. confirmed 가 false 면 note 는 Claude 가 뽑은 초안이고, 아직 판단에 쓰지 않음 */
+export type Doc = { id: number; name: string; size: number; note: string | null; confirmed: boolean; uploaded_at: string }
+export const docUrl = (d: Doc) => `/api/documents/${d.id}/file`
+
 export const fileUrl = (j: Job, name: string) =>
   `/api/jobs/${j.source}/${encodeURIComponent(j.id)}/files/${encodeURIComponent(name)}`
 export const textUrl = (j: Job) => `/api/jobs/${j.source}/${encodeURIComponent(j.id)}/text`
@@ -98,6 +102,17 @@ export const api = {
   profile: () => req<ProfileItem[]>('/api/profile'),
   answer: (question: string, answer: string) =>
     req('/api/profile', { method: 'PUT', body: JSON.stringify({ question, answer }) }),
+  documents: () => req<Doc[]>('/api/documents'),
+  uploadDocument: (f: File) =>
+    req<{ id: number }>('/api/documents', {
+      method: 'POST',
+      body: f,
+      headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(f.name) },
+    }),
+  readDocument: (id: number) => req<{ note: string }>(`/api/documents/${id}/read`, { method: 'POST' }),
+  confirmDocument: (id: number, note: string) =>
+    req(`/api/documents/${id}`, { method: 'PUT', body: JSON.stringify({ note }) }),
+  deleteDocument: (id: number) => req(`/api/documents/${id}`, { method: 'DELETE' }),
 }
 
 /** 마감일까지 남은 날 (마감일 없으면 null) */

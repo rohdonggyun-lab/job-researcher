@@ -47,7 +47,10 @@ CREATE TABLE IF NOT EXISTS assessments (
     source TEXT, id TEXT, eligibility TEXT, reason TEXT, questions TEXT, assessed_at TEXT,
     PRIMARY KEY (source, id)
 );
-CREATE TABLE IF NOT EXISTS profile (question TEXT PRIMARY KEY, answer TEXT, updated_at TEXT);"""
+CREATE TABLE IF NOT EXISTS profile (question TEXT PRIMARY KEY, answer TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS documents (  -- 내 서류 원본. note: 뽑은 내용, confirmed 1: 내가 확인해 판단에 씀
+    id INTEGER PRIMARY KEY, name TEXT, data BLOB, note TEXT, confirmed INTEGER DEFAULT 0, uploaded_at TEXT
+);"""
 ASSESS_PER_RUN = 20  # 한 번 실행에 자격 판단할 공고 수 (건당 20~30초, 작업 스케줄러 10분 제한)
 ASSESS_PARALLEL = 4  # 동시에 부르는 Claude 수
 # 처음 만들 때 넣는 '내 정보' 질문. 답이 비어 있으면 웹 '내 정보' 탭에 질문으로 보임
@@ -202,8 +205,17 @@ def fetch_attachments(db, filters, limit=ATTACH_PER_RUN):
 
 
 def profile(db):
-    """[(질문, 답)] — 답한 것만."""
-    return [tuple(r) for r in db.execute("SELECT question, answer FROM profile WHERE answer IS NOT NULL AND answer != ''")]
+    """[(질문, 답)] — 답한 것과, 서류에서 뽑아 내가 확인한 내용."""
+    return [tuple(r) for r in db.execute(
+        """SELECT question, answer FROM profile WHERE answer IS NOT NULL AND answer != ''
+           UNION ALL SELECT '서류로 확인된 내용:', note FROM documents WHERE confirmed = 1 AND note != ''""")]
+
+
+def rejudge_open(db):
+    """내 정보가 바뀜 → 진행 중인 관련 공고를 다음 수집 때 다시 판단. 새 판단이 나올 때까지 화면에는 이전 판단을 보여줌."""
+    db.execute("""UPDATE assessments SET assessed_at = NULL WHERE relevant = 1 AND EXISTS (
+                  SELECT 1 FROM jobs j WHERE j.source = assessments.source AND j.id = assessments.id
+                  AND (j.deadline IS NULL OR j.deadline >= date('now', 'localtime')))""")
 
 
 def ensure_profile(db):
@@ -219,7 +231,7 @@ def assess_jobs(db, filters, limit=ASSESS_PER_RUN):
         f"""SELECT j.*, d.text FROM jobs j JOIN details d USING (source, id)
             WHERE j.matched = 1 AND (j.deadline IS NULL OR j.deadline >= date('now', 'localtime'))
             AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.source = j.source AND h.id = j.id)
-            AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.source = j.source AND a.id = j.id)
+            AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.source = j.source AND a.id = j.id AND a.assessed_at IS NOT NULL)
             ORDER BY j.notified, j.first_seen DESC LIMIT ?""", (limit,)).fetchall()
     interests = [f["name"] for f in filters if f.get("include")]
     for i in range(0, len(rows), ASSESS_PARALLEL):
@@ -267,11 +279,10 @@ def _save_assessment(db, job, res, filters):
 
 def answer(db, question, text):
     """'내 정보' 답 저장. 판단이 '확인 필요'였던 공고와 이 질문을 물은 공고는 다음 수집 때 다시 판단.
-    이미 있던 답(예: 자격증 취득)이나 보유 기술을 바꾸면 진행 중인 공고를 모두 다시 판단."""
+    이미 있던 답(예: 자격증 취득)이나 보유 기술을 바꾸면 진행 중인 관련 공고를 모두 다시 판단."""
     old = db.execute("SELECT answer FROM profile WHERE question = ?", (question,)).fetchone()
     if old and (old[0] or question == SKILLS_Q) and old[0] != (text.strip() or None):
-        db.execute("""DELETE FROM assessments WHERE EXISTS (SELECT 1 FROM jobs j WHERE j.source = assessments.source
-                      AND j.id = assessments.id AND (j.deadline IS NULL OR j.deadline >= date('now', 'localtime')))""")
+        rejudge_open(db)
     db.execute("INSERT OR REPLACE INTO profile VALUES (?, ?, ?)",
                (question, text.strip() or None, datetime.now(timezone.utc).isoformat()))
     db.execute("""DELETE FROM assessments WHERE eligibility = '확인 필요'

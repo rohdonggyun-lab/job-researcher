@@ -106,3 +106,5 @@ button.sort span { color: #8c959f; font-size: 11px; }
 .skills td:nth-child(n) { min-width: 0; }
 .skills td:first-child { width: 50%; white-space: normal; }
 .skills ul { margin: 6px 0; padding-left: 18px; font-size: 13px; }
+.subtabs { display: flex; gap: 4px; margin-bottom: 12px; }
+.upload { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }

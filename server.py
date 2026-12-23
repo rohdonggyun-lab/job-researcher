@@ -4,13 +4,15 @@ import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote, unquote
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import collect
+import summary
 
 STATUSES = ["관심", "지원함", "서류합격", "면접", "최종합격", "탈락"]
 ROOT = Path(__file__).parent
@@ -110,6 +112,90 @@ class Answer(BaseModel):
 def put_profile(body: Answer):
     collect.answer(collect.connect(), body.question, body.answer)
     return {"ok": True}
+
+
+MAX_DOC = 20_000_000  # PDF 는 base64 로 늘어나도 Claude 한도(32MB) 안
+INLINE = {"pdf": "application/pdf", "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+
+
+@app.get("/api/documents")
+def documents():
+    return [{**dict(r), "confirmed": bool(r["confirmed"])} for r in collect.connect().execute(
+        "SELECT id, name, LENGTH(data) AS size, note, confirmed, uploaded_at FROM documents ORDER BY id DESC")]
+
+
+@app.post("/api/documents")
+async def add_document(request: Request, x_file_name: str = Header(max_length=1000)):
+    """본문이 파일 그대로. 이름은 실명이 들어갈 수 있어 주소(→ server.log) 대신 헤더로 받음."""
+    data = b""
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_DOC:
+            raise HTTPException(413, "20MB 이하 파일만 올릴 수 있어요")
+    if not data:
+        raise HTTPException(400, "빈 파일이에요")
+    db = collect.connect()
+    cur = db.execute("INSERT INTO documents (name, data, uploaded_at) VALUES (?, ?, ?)",
+                     (unquote(x_file_name)[:200], data, datetime.now(timezone.utc).isoformat()))
+    db.commit()
+    return {"id": cur.lastrowid}
+
+
+def _document(db, doc_id):
+    row = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "서류 없음")
+    return row
+
+
+@app.post("/api/documents/{doc_id}/read")
+def read_document(doc_id: int):
+    """Claude 로 내용을 뽑아 초안으로 저장. 내가 확인해 저장하기 전에는 판단에 쓰지 않음."""
+    db = collect.connect()
+    doc = _document(db, doc_id)
+    try:
+        note = summary.read_document(doc["name"], doc["data"])
+    except ValueError as e:
+        raise HTTPException(415, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, f"읽지 못했어요: {e}")
+    db.execute("UPDATE documents SET note = ? WHERE id = ? AND confirmed = 0", (note, doc_id))
+    db.commit()
+    return {"note": note}
+
+
+class Note(BaseModel):
+    note: str = Field(max_length=5000)
+
+
+@app.put("/api/documents/{doc_id}")
+def confirm_document(doc_id: int, body: Note):
+    db = collect.connect()
+    _document(db, doc_id)
+    db.execute("UPDATE documents SET note = ?, confirmed = 1 WHERE id = ?", (body.note.strip(), doc_id))
+    collect.rejudge_open(db)
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/documents/{doc_id}")
+def delete_document(doc_id: int):
+    db = collect.connect()
+    if _document(db, doc_id)["confirmed"]:
+        collect.rejudge_open(db)
+    db.execute("PRAGMA secure_delete = ON")  # 민감한 서류라 DB 파일 안에도 남기지 않음
+    db.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/documents/{doc_id}/file")
+def document_file(doc_id: int):
+    doc = _document(collect.connect(), doc_id)
+    media = INLINE.get(doc["name"].lower().rsplit(".", 1)[-1])  # 그 밖의 형식(html 등)은 열지 않고 내려받기만
+    return Response(doc["data"], media_type=media or "application/octet-stream", headers={
+        "Content-Disposition": f"{'inline' if media else 'attachment'}; filename*=UTF-8''{quote(doc['name'])}",
+        "X-Content-Type-Options": "nosniff"})
 
 
 def _job_file(db, source, job_id, name):

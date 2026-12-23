@@ -175,8 +175,45 @@ class Pipeline(unittest.TestCase):
         n = lambda: db.execute("SELECT COUNT(*) FROM assessments").fetchone()[0]
         collect.answer(db, "출생 연도는?", "1990")  # 처음 답한 것: 이 정보를 묻지 않은 공고는 그대로
         self.assertEqual(n(), 2)
-        collect.answer(db, "출생 연도는?", "1991")  # 답이 바뀌면 모두 다시 판단
-        self.assertEqual(n(), 0)
+        collect.answer(db, "출생 연도는?", "1991")  # 답이 바뀌면 모두 다시 판단하되, 그때까지 이전 판단은 남김
+        self.assertEqual(n(), 2)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM assessments WHERE assessed_at IS NULL").fetchone()[0], 2)
+
+    def test_documents(self):
+        import gc, json, os, tempfile
+        from fastapi.testclient import TestClient
+        import server, summary
+        line = lambda facts: json.dumps({"type": "result", "result": json.dumps({"facts": facts}) + "\n군말"})
+        self.assertEqual(summary.parse_facts("{}\n" + line(["자격증: 가", "번호 900101-1234567", 3])),
+                         "자격증: 가\n번호 (번호 삭제)")
+        with self.assertRaises(RuntimeError):
+            summary.parse_facts("오류")
+        with self.assertRaises(ValueError):
+            summary.read_document("a.docx", b"PK")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.db")
+            real = collect.connect
+            connect = lambda *_: real(path)
+            with unittest.mock.patch.object(collect, "connect", connect), \
+                 unittest.mock.patch.object(summary, "read_document", lambda n, d: "자격증: 정보처리기사"):
+                c = TestClient(server.app)
+                up = lambda name, data: c.post("/api/documents", content=data, headers={"X-File-Name": name})
+                i = up("%EC%9E%90%EA%B2%A9.pdf", b"%PDF raw").json()["id"]
+                self.assertEqual(up("a.pdf", b"").status_code, 400)
+                with unittest.mock.patch.object(server, "MAX_DOC", 3):
+                    self.assertEqual(up("a.pdf", b"1234").status_code, 413)
+                r = c.get(f"/api/documents/{i}/file")
+                self.assertEqual((r.content, r.headers["content-type"]), (b"%PDF raw", "application/pdf"))  # 원본 그대로
+                h = up("x.html", b"<script>").json()["id"]
+                self.assertIn("attachment", c.get(f"/api/documents/{h}/file").headers["content-disposition"])
+                c.post(f"/api/documents/{i}/read")
+                self.assertEqual(collect.profile(connect()), [])  # 확인 전에는 판단에 쓰지 않음
+                c.put(f"/api/documents/{i}", json={"note": "자격증: 정보처리기사"})
+                self.assertEqual(collect.profile(connect()), [("서류로 확인된 내용:", "자격증: 정보처리기사")])
+                self.assertEqual([d["name"] for d in c.get("/api/documents").json()], ["x.html", "자격.pdf"])
+                c.delete(f"/api/documents/{i}")
+                self.assertEqual(collect.profile(connect()), [])
+            gc.collect()  # 남은 DB 연결을 닫아야 윈도우에서 임시 폴더가 지워짐
 
     def test_attachment_text(self):
         import io, struct, zipfile

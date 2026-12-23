@@ -2,10 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, SOURCE_NAMES, type Job, type ProfileItem } from './api'
 import JobsTab from './JobsTab'
 import ProfileTab from './ProfileTab'
+import SkillsTab from './SkillsTab'
 import ApplicationsTab from './ApplicationsTab'
 import ConfigTab from './ConfigTab'
 
-const TABS = ['공고', '지원 관리', '내 정보', '조건 설정'] as const
+const TABS = ['공고', '필요 역량', '지원 관리', '내 정보', '조건 설정'] as const
 type Tab = (typeof TABS)[number]
 
 export default function App() {
@@ -73,6 +74,9 @@ export default function App() {
             setIncludeClosed={setIncludeClosed}
             onChange={reload}
           />
+        )}
+        {tab === '필요 역량' && (
+          <SkillsTab jobs={jobs ?? []} loading={jobs === null} includeClosed={includeClosed} setIncludeClosed={setIncludeClosed} />
         )}
         {tab === '지원 관리' && <ApplicationsTab jobs={jobs ?? []} statuses={statuses} onChange={reload} />}
         {tab === '내 정보' && <ProfileTab items={profile} onChange={reload} />}

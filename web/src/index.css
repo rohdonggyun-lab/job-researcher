@@ -96,3 +96,13 @@ button.sort span { color: #8c959f; font-size: 11px; }
 .qa { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .qa label { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 280px; font-size: 14px; }
 .qa .asked { width: 100%; font-size: 12px; }
+.req { display: inline-block; margin: 2px 4px 2px 0; padding: 1px 8px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; }
+.req.ok { color: #1a7f37; border-color: #1a7f37; }
+.req.no { color: #b42318; border-color: #b42318; }
+.reqs { margin-top: 6px; font-size: 12px; }
+.reqs summary, .skills summary { cursor: pointer; }
+.skills h2 { font-size: 16px; margin: 20px 0 8px; }
+.skills .card h2 { margin: 0; }
+.skills td:nth-child(n) { min-width: 0; }
+.skills td:first-child { width: 50%; white-space: normal; }
+.skills ul { margin: 6px 0; padding-left: 18px; font-size: 13px; }

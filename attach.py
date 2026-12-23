@@ -1,4 +1,4 @@
-"""나라일터·잡알리오 공고의 첨부파일(PDF/HWP/HWPX) 내려받기와 본문 글자 추출."""
+"""나라일터·잡알리오·클린아이 공고의 첨부파일(PDF/HWP/HWPX) 내려받기와 본문 글자 추출."""
 import html
 import http.cookiejar
 import io
@@ -55,6 +55,14 @@ def _links(job, page):
     elif job["source"] == "alio":
         for href, label in re.findall(r'href="(https://www\.alio\.go\.kr/download/download\.json\?fileNo=\d+)"[^>]*>(.*?)</a>', page, re.S):
             yield html.unescape(re.sub(r"<[^>]+>", "", label)).strip(), href
+    elif job["source"] == "cleaneye":  # fn_FileDown('저장이름','원래이름','경로','화면이름') → FileDownload.do POST
+        for stored, name, path in re.findall(r"fn_FileDown\('([^']*)','([^']*)','([^']*)'", page):
+            if re.search("지원서|서식|양식|동의서", name) and "공고" not in name:
+                continue  # 10분쯤에 파일 15개 정도만 허용(넘으면 429)이라 공고문만 받음
+            data = urllib.parse.urlencode({"UPLOAD_FILENAME": html.unescape(stored), "ORIGINAL_FILENAME": html.unescape(name),
+                                           "FILE_PATH": html.unescape(path)})
+            yield html.unescape(name), urllib.request.Request(
+                "https://job.cleaneye.go.kr/file/FileDownload.do", data.encode(), {"Referer": job["url"]})
 
 
 def extract(name, data):

@@ -148,6 +148,25 @@ export default function JobsTab({ jobs, loading, statuses, includeClosed, setInc
                   </div>
                 )}
                 {j.summary && <pre className="summary">{j.summary}</pre>}
+                {j.assessment && (j.assessment.duties || j.assessment.requirements.length > 0) && (
+                  <details className="reqs">
+                    <summary>하는 일과 필요 역량</summary>
+                    {j.assessment.duties && <pre className="summary">{j.assessment.duties}</pre>}
+                    {(['필수', '우대', '업무'] as const).map((level) => {
+                      const rs = j.assessment!.requirements.filter((r) => r.level === level)
+                      return rs.length > 0 && (
+                        <div key={level}>
+                          <b>{level}</b>{' '}
+                          {rs.map((r) => (
+                            <span key={r.kind + r.name} className={`req ${r.have === null ? '' : r.have ? 'ok' : 'no'}`}>
+                              {r.have === null ? '' : r.have ? '✓ ' : '✗ '}{r.name}
+                            </span>
+                          ))}
+                        </div>
+                      )
+                    })}
+                  </details>
+                )}
                 {(j.files.length > 0 || j.has_text) && (
                   <div className="files">
                     {j.files.map((f) =>

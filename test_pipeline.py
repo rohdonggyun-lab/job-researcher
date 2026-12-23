@@ -1,10 +1,11 @@
 """실제 API 없이 가짜 사람인 응답으로 수집→저장→필터→알림 메시지를 확인. `python -m unittest`"""
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 
 import collect
 import kakao
-from sources import alio, narailter, saramin
+from sources import alio, cleaneye, narailter, saramin
 
 
 def fake_job(id, title, loc="서울 &gt; 강남구", code=2, lo=1, hi=5):
@@ -105,6 +106,77 @@ class Pipeline(unittest.TestCase):
                        [(str(i), "전산 시스템" if i < 3 else "기타") for i in range(10)])
         self.assertEqual(collect.refresh_common(db, [{"include": ["전산", "유튜브"]}]), {"전산"})
         self.assertEqual(collect.common_keywords(db), {"전산"})
+
+    def test_cleaneye(self):
+        import attach
+        item = lambda no, org, title, end: (
+            f"<item><NO>{no}</NO><ENT_NAME>{org}</ENT_NAME><ENT_TITLE>{title}</ENT_TITLE><SIDO_CD>경상남도</SIDO_CD>"
+            f"<EMPLOY_GB>신입</EMPLOY_GB><JOB_TYPE>기간제</JOB_TYPE><ENT_RECRUIT>-</ENT_RECRUIT>"
+            f"<PUB_DATE>2026-12-14</PUB_DATE><PUB_END_DATE>{end}</PUB_END_DATE></item>")
+        xml = lambda msg, items="": ET.fromstring(f"<response><h><resultMsg>{msg}</resultMsg></h><b>{items}</b></response>")
+        jobs = cleaneye.parse(xml("SUCCESS_INFO",
+            item(1, "(재)가나문화재단", "2026년 4차 가나문화재단 기간제 직원 채용 공고", "2099-12-24")
+            + item(2, "가나문화재단", "2026년 5차 기간제 직원 채용 공고", "2099-12-24")
+            + item(3, "가나문화재단", "최종합격자 공고", "2099-12-24")))
+        self.assertEqual([j["id"] for j in jobs], ["1", "2"])  # 합격자 공고는 뺌
+        self.assertEqual((jobs[0]["location"], jobs[0]["keywords"], jobs[0]["exp_max"], jobs[0]["deadline"]),
+                         ("경남", "기간제", 0, "2099-12-24"))
+        self.assertEqual(cleaneye.parse(xml("NONOTEXISTDATA_ERROR")), [])
+        with self.assertRaises(RuntimeError):
+            cleaneye.parse(xml("DATABASE_ERROR"))
+        # 나라일터에 먼저 올라온 같은 공고(1)는 넣지 않고, 차수가 다른 공고(2)는 넣음
+        db = collect.connect(":memory:")
+        other = {**jobs[0], "source": "narailter", "id": "9", "company": "재단법인 가나문화재단",
+                 "title": "&lt;2026년 4차&gt; 가나문화재단 기간제 직원(비서) 채용 공고"}
+        collect.store(db, [other], [FILTER])
+        collect.store(db, jobs, [FILTER])
+        self.assertEqual([r[0] for r in db.execute("SELECT id FROM jobs ORDER BY id")], ["2", "9"])
+        page = "<a href=\"javascript:fn_FileDown('up.pdf','공고 &amp; 안내.pdf','a|b|','채용정보');\">" \
+               "<a href=\"javascript:fn_FileDown('f.hwp','입사지원서.hwp','a|b|','채용정보');\">"
+        [(name, req)] = attach._links(jobs[0], page)
+        self.assertEqual(name, "공고 & 안내.pdf")
+        self.assertIn(b"UPLOAD_FILENAME=up.pdf", req.data)
+
+    def test_rate_limited(self):
+        import urllib.error
+        import attach
+        db = collect.connect(":memory:")
+        for src, i in (("cleaneye", "1"), ("cleaneye", "2"), ("alio", "3")):
+            db.execute("INSERT INTO jobs (source, id, company, title, first_seen) VALUES (?, ?, '기관', '공고', ?)", (src, i, i))
+        calls = []
+        def download(job):
+            calls.append(job["source"])
+            if job["source"] == "cleaneye":
+                raise urllib.error.HTTPError("u", 429, "", {}, None)
+            return []
+        with unittest.mock.patch.object(attach, "download", download):
+            collect.fetch_attachments(db, [])
+        self.assertEqual(sorted(calls), ["alio", "cleaneye"])  # 막히면 그 출처는 바로 멈춤
+        self.assertEqual([r[0] for r in db.execute("SELECT id FROM details")], ["3"])  # 다음 실행 때 다시 받게 남김
+        db.execute("UPDATE jobs SET matched = 1")
+        db.execute("UPDATE details SET text = NULL")
+        self.assertEqual([j["id"] for j in collect.pending(db)], ["3"])  # 공고문을 못 받은 클린아이 공고는 카톡 보류
+
+    def test_requirements(self):
+        import json
+        import summary
+        ok = {"kind": "기술", "name": " Premiere Pro ", "level": "우대", "have": True}
+        base = {"summary": "s", "relevant": True, "eligibility": "가능", "field": "영상 제작", "duties": "편집",
+                "requirements": [ok, {**ok, "name": "Nuke", "have": "?"}, {**ok, "kind": "기타"}, {**ok, "name": ""}, "x"]}
+        res = summary.parse(json.dumps(base))
+        self.assertEqual([(r["name"], r["have"]) for r in res["requirements"]], [("Premiere Pro", True), ("Nuke", None)])
+        self.assertEqual(summary.parse(json.dumps({**base, "relevant": False}))["requirements"], [])
+        db = collect.connect(":memory:")
+        collect.ensure_profile(db)
+        for i in "12":
+            db.execute("INSERT INTO jobs (source, id, company, title) VALUES ('alio', ?, '기관', '공고')", (i,))
+            collect._save_assessment(db, {"source": "alio", "id": i, "company": "기관"}, res, [])
+        self.assertEqual(collect.skill_names(db), ["Nuke", "Premiere Pro"])
+        n = lambda: db.execute("SELECT COUNT(*) FROM assessments").fetchone()[0]
+        collect.answer(db, "출생 연도는?", "1990")  # 처음 답한 것: 이 정보를 묻지 않은 공고는 그대로
+        self.assertEqual(n(), 2)
+        collect.answer(db, "출생 연도는?", "1991")  # 답이 바뀌면 모두 다시 판단
+        self.assertEqual(n(), 0)
 
     def test_attachment_text(self):
         import io, struct, zipfile

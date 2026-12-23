@@ -1,21 +1,23 @@
 """공고 수집 → 저장 → 조건 필터 → 새 공고 카톡 알림. 작업 스케줄러로 주기 실행."""
+import html
 import json
 import os
 import re
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 import attach
 import kakao
 import summary
-from sources import alio, narailter, saramin
+from sources import alio, cleaneye, narailter, saramin
 
 ROOT = Path(__file__).parent
 CONFIG = ROOT / "config.json"
 DB = ROOT / "jobs.db"
-SOURCES = [saramin, alio, narailter]
+SOURCES = [saramin, alio, narailter, cleaneye]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -46,14 +48,16 @@ CREATE TABLE IF NOT EXISTS assessments (
     PRIMARY KEY (source, id)
 );
 CREATE TABLE IF NOT EXISTS profile (question TEXT PRIMARY KEY, answer TEXT, updated_at TEXT);"""
-ASSESS_PER_RUN = 15  # 한 번 실행에 자격 판단할 공고 수 (건당 15~20초, 작업 스케줄러 10분 제한)
+ASSESS_PER_RUN = 20  # 한 번 실행에 자격 판단할 공고 수 (건당 20~30초, 작업 스케줄러 10분 제한)
+ASSESS_PARALLEL = 4  # 동시에 부르는 Claude 수
 # 처음 만들 때 넣는 '내 정보' 질문. 답이 비어 있으면 웹 '내 정보' 탭에 질문으로 보임
-PROFILE_SEED = ["출생 연도는?", "병역 사항은? (군필·면제·미필·해당 없음)", "최종 학력과 학위 취득일은?",
+SKILLS_Q = "다룰 수 있는 개발 언어·프로그램·실무 기술은? (없으면 '없음')"
+PROFILE_SEED = [SKILLS_Q, "출생 연도는?", "병역 사항은? (군필·면제·미필·해당 없음)", "최종 학력과 학위 취득일은?",
                 "전공(학과)은?", "학위를 받은 학교는 국내인가요, 해외인가요?", "경력 사항은? (회사·기간·업무)",
                 "보유 자격증은? (없으면 '없음')", "공인 어학 점수는? (없으면 '없음')",
                 "주민등록상 주소지(시·도, 시·군·구)는?", "운전면허가 있나요?",
                 "취업지원(보훈) 대상자인가요?", "장애인으로 등록되어 있나요?"]
-ATTACH_SOURCES = ("narailter", "alio")
+ATTACH_SOURCES = ("narailter", "alio", "cleaneye")
 ATTACH_PER_RUN = 40  # 한 번 실행에 첨부를 받을 공고 수 (작업 스케줄러 10분 제한 안에서)
 ATTACH_MIN_HITS = 2  # 첨부 본문은 길어서 키워드 하나로는 잡음이 많음 → 서로 다른 키워드 2개 이상
 ATTACH_MARK = " (첨부)"
@@ -84,8 +88,11 @@ def connect(db_path=DB):
     db = sqlite3.connect(db_path)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
-    if "relevant" not in [c[1] for c in db.execute("PRAGMA table_info(assessments)")]:
-        db.execute("ALTER TABLE assessments ADD COLUMN relevant INTEGER")  # 1: 관심 분야 직무, 0: 단어만 나옴
+    have = [c[1] for c in db.execute("PRAGMA table_info(assessments)")]
+    # relevant 1: 관심 분야 직무, 0: 단어만 나옴 / requirements: [{kind, name, level, have}] JSON
+    for col, kind in (("relevant", "INTEGER"), ("field", "TEXT"), ("duties", "TEXT"), ("requirements", "TEXT")):
+        if col not in have:
+            db.execute(f"ALTER TABLE assessments ADD COLUMN {col} {kind}")
     return db
 
 
@@ -164,12 +171,18 @@ def fetch_attachments(db, filters, limit=ATTACH_PER_RUN):
             ORDER BY matched DESC, first_seen DESC LIMIT ?""", (*ATTACH_SOURCES, limit)).fetchall()
     now = datetime.now(timezone.utc).isoformat()
     common = common_keywords(db)
+    blocked = set()  # 요청이 많다고 막은(429) 출처: 저장하지 않고 다음 실행 때 이어서 받음
     for r in rows:
         job = dict(r)
+        if job["source"] in blocked:
+            continue
         try:
             files = attach.download(job)
         except Exception as e:  # shortcut: 실패한 공고는 다시 시도하지 않음, 일시 오류가 잦으면 재시도 횟수를 둘 것
             print(f"[첨부 실패] {job['source']} {job['id']}: {e}", file=sys.stderr)
+            if getattr(e, "code", None) == 429:
+                blocked.add(job["source"])
+                continue
             files = []
         job["attach_text"] = "\n\n".join(f"=== {n} ===\n{attach.extract(n, d)}" for n, d in files)
         matched = any(matches(job, f, common) for f in filters)
@@ -199,7 +212,7 @@ def ensure_profile(db):
 
 
 def assess_jobs(db, filters, limit=ASSESS_PER_RUN):
-    """조건에 맞는 진행 중 공고 중 아직 판단하지 않은 것을 요약 + 자격 판단 (알림 안 보낸 것 먼저).
+    """조건에 맞는 진행 중 공고 중 아직 판단하지 않은 것을 요약 + 자격 판단 + 필요 역량 추출 (알림 안 보낸 것 먼저).
     Claude 가 물은 새 질문은 '내 정보'에 빈 답으로 추가."""
     ensure_profile(db)
     rows = db.execute(
@@ -209,31 +222,56 @@ def assess_jobs(db, filters, limit=ASSESS_PER_RUN):
             AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.source = j.source AND a.id = j.id)
             ORDER BY j.notified, j.first_seen DESC LIMIT ?""", (limit,)).fetchall()
     interests = [f["name"] for f in filters if f.get("include")]
-    for r in rows:
-        job = dict(r)
-        try:
-            page = attach.page_text(job)
-        except Exception as e:
-            print(f"[공고 페이지 실패] {job['id']}: {e}", file=sys.stderr)
-            page = ""
-        asked = [q for (q,) in db.execute("SELECT question FROM profile")]
-        res = summary.assess(job, f"=== 공고 페이지 ===\n{page}\n\n{job['text'] or ''}", profile(db), asked, interests)
-        if not res:
-            continue  # 다음 실행 때 다시 시도
-        now = datetime.now(timezone.utc).isoformat()
-        db.execute("UPDATE details SET summary = ? WHERE source = ? AND id = ?", (res["summary"], job["source"], job["id"]))
-        watched = any(c in job["company"] for f in filters for c in f.get("companies", []))  # 관심 기관은 항상 관련
-        db.execute("""INSERT OR REPLACE INTO assessments (source, id, eligibility, reason, questions, assessed_at, relevant)
-                      VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                   (job["source"], job["id"], res["eligibility"], res["reason"],
-                    json.dumps(res["questions"], ensure_ascii=False), now, int(res["relevant"] or watched)))
-        db.executemany("INSERT OR IGNORE INTO profile (question) VALUES (?)", [(q,) for q in res["questions"]])
-        db.commit()
+    for i in range(0, len(rows), ASSESS_PARALLEL):
+        # DB 는 이 스레드에서만 씀. 질문·역량 이름은 묶음마다 새로 읽어 같은 뜻이 다른 말로 쌓이지 않게 함
+        asked, names, me = [q for (q,) in db.execute("SELECT question FROM profile")], skill_names(db), profile(db)
+        with ThreadPoolExecutor(ASSESS_PARALLEL) as ex:
+            batch = list(ex.map(lambda r: _assess(dict(r), me, asked, interests, names), rows[i:i + ASSESS_PARALLEL]))
+        for r, res in zip(rows[i:], batch):
+            if res:  # 실패한 공고는 다음 실행 때 다시 시도
+                _save_assessment(db, dict(r), res, filters)
     return len(rows)
 
 
+def _assess(job, me, asked, interests, names):
+    try:
+        page = attach.page_text(job)
+    except Exception as e:
+        print(f"[공고 페이지 실패] {job['id']}: {e}", file=sys.stderr)
+        if not job["text"]:
+            return None  # 읽은 게 없으면 판단하지 않고 다음 실행 때 다시
+        page = ""
+    return summary.assess(job, f"=== 공고 페이지 ===\n{page}\n\n{job['text'] or ''}", me, asked, interests, names)
+
+
+def skill_names(db, limit=100):
+    """지금까지 뽑은 역량 이름 (많이 나온 순) — Claude 가 같은 이름을 다시 쓰게 해서 합산이 되도록."""
+    return [n for (n,) in db.execute(
+        """SELECT json_extract(value, '$.name') n FROM assessments, json_each(assessments.requirements)
+           GROUP BY n ORDER BY COUNT(*) DESC, n LIMIT ?""", (limit,))]
+
+
+def _save_assessment(db, job, res, filters):
+    dump = lambda v: json.dumps(v, ensure_ascii=False)
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute("UPDATE details SET summary = ? WHERE source = ? AND id = ?", (res["summary"], job["source"], job["id"]))
+    watched = any(c in job["company"] for f in filters for c in f.get("companies", []))  # 관심 기관은 항상 관련
+    db.execute("""INSERT OR REPLACE INTO assessments (source, id, eligibility, reason, questions, assessed_at,
+                                                      relevant, field, duties, requirements)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (job["source"], job["id"], res["eligibility"], res["reason"], dump(res["questions"]), now,
+                int(res["relevant"] or watched), res["field"], res["duties"], dump(res["requirements"])))
+    db.executemany("INSERT OR IGNORE INTO profile (question) VALUES (?)", [(q,) for q in res["questions"]])
+    db.commit()
+
+
 def answer(db, question, text):
-    """'내 정보' 답 저장. 판단이 '확인 필요'였던 공고와 이 질문을 물은 공고는 다음 수집 때 다시 판단."""
+    """'내 정보' 답 저장. 판단이 '확인 필요'였던 공고와 이 질문을 물은 공고는 다음 수집 때 다시 판단.
+    이미 있던 답(예: 자격증 취득)이나 보유 기술을 바꾸면 진행 중인 공고를 모두 다시 판단."""
+    old = db.execute("SELECT answer FROM profile WHERE question = ?", (question,)).fetchone()
+    if old and (old[0] or question == SKILLS_Q) and old[0] != (text.strip() or None):
+        db.execute("""DELETE FROM assessments WHERE EXISTS (SELECT 1 FROM jobs j WHERE j.source = assessments.source
+                      AND j.id = assessments.id AND (j.deadline IS NULL OR j.deadline >= date('now', 'localtime')))""")
     db.execute("INSERT OR REPLACE INTO profile VALUES (?, ?, ?)",
                (question, text.strip() or None, datetime.now(timezone.utc).isoformat()))
     db.execute("""DELETE FROM assessments WHERE eligibility = '확인 필요'
@@ -251,10 +289,36 @@ def add_assessment(db, jobs):
                  questions=json.loads(row["questions"] or "[]"))
 
 
+def _norm(s):
+    return re.sub(r"\(재\)|\(주\)|재단법인|주식회사|\W", "", html.unescape(s or ""))
+
+
+def _title_core(j):
+    return re.sub("공개|채용|모집|공고|직원|계약직", "", _norm(j["title"]).replace(_norm(j["company"]), ""))
+
+
+def same_posting(a, b):
+    """다른 출처에 올라온 같은 공고인가 (기관·마감일은 이미 같다고 보고 제목만 비교).
+    놓치는 것보다 두 번 보이는 게 나아서, 한쪽 제목이 다른 쪽에 그대로 들어갈 때만 같다고 봄."""
+    x, y = sorted((_title_core(a), _title_core(b)), key=len)
+    return x == y or (len(x) >= 6 and x in y)
+
+
 def store(db, jobs, filters):
-    """새 공고만 넣는다. 이미 있는 (source, id)는 무시. 조건 중 하나라도 맞으면 matched."""
+    """새 공고만 넣는다. 이미 있는 (source, id)는 무시. 조건 중 하나라도 맞으면 matched.
+    다른 출처에서 먼저 저장한 같은 공고면 넣지 않는다."""
     now = datetime.now(timezone.utc).isoformat()
+    known, by_org = set(), {}
+    for r in db.execute("SELECT source, id, company, title, deadline FROM jobs"):
+        known.add((r["source"], r["id"]))
+        by_org.setdefault((_norm(r["company"]), r["deadline"]), []).append(r)
     for j in jobs:
+        if (j["source"], j["id"]) in known:
+            continue
+        others = by_org.setdefault((_norm(j["company"]), j["deadline"]), [])
+        if j["deadline"] and any(o["source"] != j["source"] and same_posting(j, o) for o in others):
+            continue
+        others.append(j)
         db.execute(
             f"INSERT OR IGNORE INTO jobs ({','.join(COLS)}, first_seen, matched) "
             f"VALUES ({','.join('?' * len(COLS))}, ?, ?)",
@@ -281,6 +345,9 @@ def pending(db):
            -- shortcut: Claude 판단이 계속 실패하면 알림도 계속 보류됨 (collect.log 의 [판단 실패]), 잦으면 기한 두기
            AND NOT EXISTS (SELECT 1 FROM details d WHERE d.source = j.source AND d.id = j.id AND d.text IS NOT NULL
                            AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.source = j.source AND a.id = j.id))
+           -- 클린아이는 다운로드 한도 때문에 공고문을 늦게 받을 수 있어, 받을 때까지 보류
+           AND NOT (j.source = 'cleaneye' AND (j.deadline IS NULL OR j.deadline >= date('now', 'localtime'))
+                    AND NOT EXISTS (SELECT 1 FROM details d WHERE d.source = j.source AND d.id = j.id))
            ORDER BY posted_at DESC"""))
 
 

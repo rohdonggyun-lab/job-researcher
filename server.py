@@ -62,7 +62,9 @@ def jobs(include_closed: bool = False):
         (include_closed, date.today().isoformat())).fetchall()
     summaries = {(s, i): t for s, i, t in db.execute("SELECT source, id, summary FROM details WHERE summary IS NOT NULL")}
     judged = {(r["source"], r["id"]): {"eligibility": r["eligibility"], "reason": r["reason"],
-                                       "questions": json.loads(r["questions"] or "[]")}
+                                       "questions": json.loads(r["questions"] or "[]"),
+                                       "field": r["field"], "duties": r["duties"],
+                                       "requirements": json.loads(r["requirements"] or "[]")}
               for r in db.execute("SELECT * FROM assessments")}
     # Claude 가 관심 분야 직무가 아니라고 본 공고 (키워드가 공고문에 나오기만 함) → 조건에 안 맞는 것으로 표시
     unrelated = {tuple(r) for r in db.execute("SELECT source, id FROM assessments WHERE relevant = 0")}

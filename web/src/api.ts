@@ -23,7 +23,24 @@ export type Job = {
   /** 첨부 본문 글자를 볼 수 있음 */
   has_text: boolean
   /** 내 정보와 비교한 지원 자격 판단 (조건에 맞는 공고만, 아직 안 했으면 null) */
-  assessment: { eligibility: '가능' | '미달' | '확인 필요'; reason: string; questions: string[] } | null
+  assessment: {
+    eligibility: '가능' | '미달' | '확인 필요'
+    reason: string
+    questions: string[]
+    /** 가장 가까운 관심 분야, 실제로 하는 일, 필요한 역량 (이 기능 전에 판단한 공고는 비어 있음) */
+    field: string | null
+    duties: string | null
+    requirements: Requirement[]
+  } | null
+}
+
+export const KINDS = ['기술', '자격증', '경력', '학력', '어학'] as const
+/** level 업무: 자격은 아니지만 담당 업무에 쓰인다고 나옴. have null: 내 정보로는 알 수 없음 */
+export type Requirement = {
+  kind: (typeof KINDS)[number]
+  name: string
+  level: '필수' | '우대' | '업무'
+  have: boolean | null
 }
 
 /** '내 정보' 질문과 답. asked_by: 이 질문을 물은 진행 중 공고 제목 */
@@ -51,7 +68,7 @@ export type Config = {
 
 export type CollectResult = { added: number; matched_unnotified: number; errors: Record<string, string> }
 
-export const SOURCE_NAMES: Record<string, string> = { saramin: '사람인', alio: '잡알리오', narailter: '나라일터' }
+export const SOURCE_NAMES: Record<string, string> = { saramin: '사람인', alio: '잡알리오', narailter: '나라일터', cleaneye: '클린아이' }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...init })

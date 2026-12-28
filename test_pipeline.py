@@ -372,6 +372,15 @@ class Pipeline(unittest.TestCase):
         res = summary.parse(json.dumps({"summary": "s", "relevant": True, "eligibility": "가능", "brief": {"급여": " 연 4천 ", "기타": "x", "일정": 3}}))
         m = kakao.build_job({**j, "eligibility": "가능", "reason": "경력 충족", "brief": res["brief"]})
         self.assertEqual((table(m), m["item_content"]["sum_op"], m["content"]["description"]), ({"급여": "연 4천"}, "✅ 지원 가능", "경력 충족"))
+        out = {"summary": "s", "relevant": True, "eligibility": "가능", "reason": "영상 분야", "chance": "낮음", "chance_reason": "NCS 필기 부담"}
+        chance = lambda **k: {x: summary.parse(json.dumps({**out, **k}))[x] for x in ("eligibility", "reason", "chance", "chance_reason")}
+        end = lambda m: (m["item_content"]["sum"], m["item_content"]["sum_op"])
+        m = kakao.build_job({**j, **chance()})
+        self.assertEqual((end(m), m["content"]["description"]), (("가능성", "🔴 낮음"), "✅ 지원 가능 · NCS 필기 부담"))
+        self.assertEqual(end(kakao.build_job({**j, **chance(eligibility="확인 필요")})), ("가능성", "🔴 낮음·확인 필요"))
+        self.assertEqual(end(kakao.build_job({**j, **chance(eligibility="미달")})), ("판단", "⛔ 자격 미달"))  # 미달이면 가능성을 따지지 않음
+        self.assertIsNone(chance(chance="아주 높음")["chance"])
+        self.assertEqual(kakao.build_list([{**j, **chance()}])["item_content"]["items"][0]["item"], "가능성 낮음")
         self.assertEqual(table(kakao.build_job({**j, "summary": None, "deadline": "2099-01-01"}))["마감"], "2099-01-01")
 
     def test_assessment(self):

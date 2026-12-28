@@ -105,12 +105,14 @@ def connect(db_path=DB):
     # relevant 1: 관심 분야 직무, 0: 단어만 나옴 / requirements: [{kind, name, level, have}] JSON
     # tracks: 모집 분야별 [{name, eligibility, reason}] JSON / fit: 해 온 일과 가까운 정도 1~5
     # closes: 공고문에 적힌 접수 마감일 (출처 API 의 마감일이 게시 종료일이라 더 늦은 경우가 있음)
+    # chance·chance_reason: 현실적인 합격 가능성 (높음·보통·낮음)과 그 이유
     # brief: 카톡 표에 넣는 짧은 요약 {분야, 자격, 급여, 접수, 일정} JSON
     # jobs.screened: Claude 가 제목만 보고 고른 관심 분야 이름, '': 해당 없음, NULL: 아직 안 봄
     for table, col, kind in (("assessments", "relevant", "INTEGER"), ("assessments", "field", "TEXT"),
                              ("assessments", "duties", "TEXT"), ("assessments", "requirements", "TEXT"),
                              ("assessments", "tracks", "TEXT"), ("assessments", "fit", "INTEGER"),
-                             ("assessments", "closes", "TEXT"), ("assessments", "brief", "TEXT"), ("jobs", "screened", "TEXT")):
+                             ("assessments", "closes", "TEXT"), ("assessments", "brief", "TEXT"),
+                             ("assessments", "chance", "TEXT"), ("assessments", "chance_reason", "TEXT"), ("jobs", "screened", "TEXT")):
         if col not in [c[1] for c in db.execute(f"PRAGMA table_info({table})")]:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
     return db
@@ -398,10 +400,12 @@ def _save_assessment(db, job, res, filters):
     # 관심 기관과 직접 추가한 공고는 항상 관련
     watched = job["source"] == MANUAL or any(c in job["company"] for f in filters for c in f.get("companies", []))
     db.execute("""INSERT OR REPLACE INTO assessments (source, id, eligibility, reason, questions, assessed_at,
-                                                      relevant, field, duties, requirements, tracks, fit, closes, brief)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                                      relevant, field, duties, requirements, tracks, fit, closes, brief,
+                                                      chance, chance_reason)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                (job["source"], job["id"], res["eligibility"], res["reason"], dump(res["questions"]), now,
-                int(res["relevant"] or watched), res["field"], res["duties"], dump(res["requirements"]), dump(res["tracks"]), res["fit"], res["deadline"], dump(res["brief"])))
+                int(res["relevant"] or watched), res["field"], res["duties"], dump(res["requirements"]), dump(res["tracks"]), res["fit"], res["deadline"], dump(res["brief"]),
+                res["chance"], res["chance_reason"]))
     db.executemany("INSERT OR IGNORE INTO profile (question) VALUES (?)", [(q,) for q in res["questions"]])
     db.commit()
 
@@ -420,13 +424,14 @@ def answer(db, question, text):
 
 
 def add_assessment(db, jobs):
-    """각 job 에 summary, eligibility, reason, questions, brief 를 채움 (카톡 메시지용)."""
+    """각 job 에 summary, eligibility, reason, questions, brief, chance, chance_reason 을 채움 (카톡 메시지용)."""
     for j in jobs:
-        row = db.execute("""SELECT d.summary, a.eligibility, a.reason, a.questions, a.brief FROM jobs j
+        row = db.execute("""SELECT d.summary, a.eligibility, a.reason, a.questions, a.brief, a.chance, a.chance_reason FROM jobs j
                             LEFT JOIN details d USING (source, id) LEFT JOIN assessments a USING (source, id)
                             WHERE j.source = ? AND j.id = ?""", (j["source"], j["id"])).fetchone()
         j.update(summary=row["summary"], eligibility=row["eligibility"], reason=row["reason"],
-                 questions=json.loads(row["questions"] or "[]"), brief=json.loads(row["brief"] or "{}"))
+                 questions=json.loads(row["questions"] or "[]"), brief=json.loads(row["brief"] or "{}"),
+                 chance=row["chance"], chance_reason=row["chance_reason"])
 
 
 def _norm(s):

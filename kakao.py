@@ -19,6 +19,9 @@ def _cut(s, n):
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
+CHANCE = {"높음": "🟢 높음", "보통": "🟡 보통", "낮음": "🔴 낮음"}
+
+
 def _feed(title, desc, rows, total, url):
     """표처럼 보이는 피드 템플릿: rows [(항목, 내용)] 최대 5줄, total (항목, 내용)은 맨 아래 굵은 줄. 글자 수는 카톡이 보여주는 한도."""
     link = {"web_url": url, "mobile_web_url": url}
@@ -30,16 +33,19 @@ def _feed(title, desc, rows, total, url):
 
 def build_list(jobs):
     """한꺼번에 보내는 나머지 공고: 한 줄에 공고 하나."""
-    rows = [(j.get("eligibility") or "새 공고", f"{j['company']} {j['title']}") for j in jobs]
+    rows = [(f"가능성 {j['chance']}" if j.get("chance") else j.get("eligibility") or "새 공고", f"{j['company']} {j['title']}") for j in jobs]
     total = ("나머지", f"{len(jobs) - 5}건 더 있음") if len(jobs) > 5 else ("합계", f"{len(jobs)}건")
     return _feed(f"새 공고 {len(jobs)}건 더", "웹의 공고 탭에서 모두 볼 수 있어요", rows, total, jobs[0]["url"])
 
 
 def build_job(j):
-    """공고 한 건: 분야·자격·급여·접수·일정 표와 판단 결과."""
+    """공고 한 건: 분야·자격·급여·접수·일정 표와 취업 가능성(없으면 자격 판단)."""
     from attach import snippet
     from collect import ATTACH_MARK
     elig, desc = j.get("eligibility"), j.get("reason") or ""
+    chance = j.get("chance")
+    if chance and elig == "가능":
+        desc = f"✅ 지원 가능 · {j.get('chance_reason') or desc}"
     if elig == "확인 필요":
         desc += " → 웹 '내 정보'에서 답해 주세요"
     hits = j.get("hits") or []
@@ -53,7 +59,8 @@ def build_job(j):
     if not rows:  # 판단 전 공고
         rows = [("지역", j.get("location") or "공고 참고"), ("마감", j.get("deadline") or "상시")]
     mark = {"가능": "✅ 지원 가능", "미달": "⛔ 자격 미달", "확인 필요": "❓ 확인 필요"}.get(elig, "판단 전")
-    return _feed(f"{j['company']} | {j['title']}", desc, rows, ("판단", mark), j["url"])
+    total = ("가능성", CHANCE[chance] + ("·확인 필요" if elig == "확인 필요" else "")) if chance else ("판단", mark)
+    return _feed(f"{j['company']} | {j['title']}", desc, rows, total, j["url"])
 
 
 def send_jobs(jobs):

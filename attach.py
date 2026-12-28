@@ -83,6 +83,14 @@ def extract(name, data):
     return re.sub(r"[ \t]+", " ", text).strip()[:MAX_TEXT]
 
 
+def unread(text):
+    """저장된 본문(=== 파일이름 === 아래에 내용)에서 글자를 못 읽은 이미지·스캔 PDF 이름. 지원서 양식은 뺌."""
+    parts = re.split(r"^=== (.+) ===$", text or "", flags=re.M)
+    return [n for n, body in zip(parts[1::2], parts[2::2]) if not body.strip()
+            and re.search(r"\.(jpe?g|png|webp|gif|pdf)$", n, re.I)
+            and ("공고" in n or not re.search("지원서|서식|양식|동의서", n))]
+
+
 def _hwpx(data):
     z = zipfile.ZipFile(io.BytesIO(data))
     paras = []

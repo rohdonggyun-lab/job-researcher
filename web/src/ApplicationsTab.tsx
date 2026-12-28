@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { api, SOURCE_NAMES, type Job } from './api'
+import { JobLink } from './JobDetails'
 import { Deadline } from './JobsTab'
 
-type Props = { jobs: Job[]; statuses: string[]; onChange: () => void }
+type Props = { jobs: Job[]; statuses: string[]; onChange: () => void; onPrep: (j: Job) => void }
 
-export default function ApplicationsTab({ jobs, statuses, onChange }: Props) {
+export default function ApplicationsTab({ jobs, statuses, onChange, onPrep }: Props) {
   const tracked = jobs.filter((j) => j.status)
   if (!tracked.length) return <p className="empty">공고 탭에서 상태를 지정하면 여기에 모입니다.</p>
   return (
@@ -14,7 +15,7 @@ export default function ApplicationsTab({ jobs, statuses, onChange }: Props) {
         return (
           <section key={s} className="column">
             <h2>{s} <span className="count">{col.length}</span></h2>
-            {col.map((j) => <Card key={`${j.source}-${j.id}`} job={j} statuses={statuses} onChange={onChange} />)}
+            {col.map((j) => <Card key={`${j.source}-${j.id}`} job={j} statuses={statuses} onChange={onChange} onPrep={onPrep} />)}
           </section>
         )
       })}
@@ -22,7 +23,7 @@ export default function ApplicationsTab({ jobs, statuses, onChange }: Props) {
   )
 }
 
-function Card({ job, statuses, onChange }: { job: Job; statuses: string[]; onChange: () => void }) {
+function Card({ job, statuses, onChange, onPrep }: { job: Job } & Omit<Props, 'jobs'>) {
   const [memo, setMemo] = useState(job.memo ?? '')
   const [saved, setSaved] = useState(true)
 
@@ -38,7 +39,7 @@ function Card({ job, statuses, onChange }: { job: Job; statuses: string[]; onCha
         <span className={`badge ${job.source}`}>{SOURCE_NAMES[job.source] ?? job.source}</span>
         <Deadline deadline={job.deadline} />
       </div>
-      <a href={job.url} target="_blank" rel="noreferrer">{job.title}</a>
+      <JobLink job={job} />
       <div className="muted">{job.company}</div>
       <select aria-label="지원 상태 변경" value={job.status ?? ''} onChange={(e) => save(e.target.value || null, memo)}>
         <option value="">관리 안 함</option>
@@ -51,6 +52,7 @@ function Card({ job, statuses, onChange }: { job: Job; statuses: string[]; onCha
         onChange={(e) => { setMemo(e.target.value); setSaved(false) }}
         onBlur={() => !saved && save(job.status, memo)}
       />
+      <button onClick={() => onPrep(job)}>지원 준비</button>
     </article>
   )
 }

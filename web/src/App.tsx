@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, SOURCE_NAMES, type Job, type ProfileItem } from './api'
 import JobsTab from './JobsTab'
-import ProfileTab from './ProfileTab'
+import Prep from './Prep'
+import ProfileTab, { type ProfileView } from './ProfileTab'
 import SkillsTab from './SkillsTab'
 import ApplicationsTab from './ApplicationsTab'
 import ConfigTab from './ConfigTab'
+import TodayTab from './TodayTab'
 
-const TABS = ['공고', '필요 역량', '지원 관리', '내 정보', '조건 설정'] as const
+const TABS = ['오늘', '공고', '필요 역량', '지원 관리', '내 정보', '조건 설정'] as const
 type Tab = (typeof TABS)[number]
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('공고')
+  const [tab, setTab] = useState<Tab>('오늘')
+  const [prep, setPrep] = useState<Job | null>(null) // 지원 준비 화면을 열어 둔 공고
+  const [profileView, setProfileView] = useState<ProfileView>('질문과 답')
   const [jobs, setJobs] = useState<Job[] | null>(null) // null = 처음 불러오는 중
   const [statuses, setStatuses] = useState<string[]>([])
   const [includeClosed, setIncludeClosed] = useState(false)
@@ -29,6 +33,12 @@ export default function App() {
   useEffect(() => {
     api.statuses().then(setStatuses)
   }, [])
+
+  function open(t: Tab, view: ProfileView = '질문과 답') {
+    setPrep(null)
+    setProfileView(view)
+    setTab(t)
+  }
 
   async function runCollect() {
     setCollecting(true)
@@ -51,7 +61,7 @@ export default function App() {
         <h1>job-researcher</h1>
         <nav>
           {TABS.map((t) => (
-            <button key={t} className={t === tab ? 'tab active' : 'tab'} onClick={() => setTab(t)}>
+            <button key={t} className={t === tab && !prep ? 'tab active' : 'tab'} onClick={() => open(t)}>
               {t}
               {t === '내 정보' && unanswered > 0 && <span className="pill" title="답할 질문">{unanswered}</span>}
             </button>
@@ -65,6 +75,12 @@ export default function App() {
         </div>
       </header>
       <main>
+        {prep && <Prep job={prep} onClose={() => setPrep(null)} onExperience={() => open('내 정보', '경험 정리')} />}
+        {/* 지원 준비를 보는 동안에도 남겨 두어 돌아왔을 때 검색·필터가 그대로 있게 */}
+        <div hidden={!!prep}>
+        {tab === '오늘' && (
+          <TodayTab jobs={jobs ?? []} loading={jobs === null} profile={profile} onChange={reload} onPrep={setPrep} />
+        )}
         {tab === '공고' && (
           <JobsTab
             jobs={jobs ?? []}
@@ -73,14 +89,16 @@ export default function App() {
             includeClosed={includeClosed}
             setIncludeClosed={setIncludeClosed}
             onChange={reload}
+            onPrep={setPrep}
           />
         )}
         {tab === '필요 역량' && (
           <SkillsTab jobs={jobs ?? []} loading={jobs === null} includeClosed={includeClosed} setIncludeClosed={setIncludeClosed} />
         )}
-        {tab === '지원 관리' && <ApplicationsTab jobs={jobs ?? []} statuses={statuses} onChange={reload} />}
-        {tab === '내 정보' && <ProfileTab items={profile} onChange={reload} />}
+        {tab === '지원 관리' && <ApplicationsTab jobs={jobs ?? []} statuses={statuses} onChange={reload} onPrep={setPrep} />}
+        {tab === '내 정보' && <ProfileTab key={profileView} items={profile} onChange={reload} initial={profileView} />}
         {tab === '조건 설정' && <ConfigTab onSaved={reload} />}
+        </div>
       </main>
     </div>
   )

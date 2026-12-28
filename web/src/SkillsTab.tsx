@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { KINDS, type Job, type Requirement } from './api'
+import { JobLink } from './JobDetails'
 
 type Props = { jobs: Job[]; loading: boolean; includeClosed: boolean; setIncludeClosed: (v: boolean) => void }
 type Skill = { name: string; kind: Requirement['kind']; have: boolean | null; uses: { job: Job; level: Requirement['level'] }[] }
@@ -96,7 +97,7 @@ function Group({ kind, skills, total }: { kind: string; skills: Skill[]; total: 
                       {s.uses.map(({ job, level }) => (
                         <li key={`${job.source}-${job.id}`}>
                           <span className="muted">[{level}]</span> {job.company} ·{' '}
-                          <a href={job.url} target="_blank" rel="noreferrer">{job.title}</a>
+                          <JobLink job={job} />
                         </li>
                       ))}
                     </ul>

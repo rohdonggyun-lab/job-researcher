@@ -5,7 +5,9 @@ import os
 import re
 import sqlite3
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor, TimeoutError, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -50,9 +52,17 @@ CREATE TABLE IF NOT EXISTS assessments (
 CREATE TABLE IF NOT EXISTS profile (question TEXT PRIMARY KEY, answer TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS documents (  -- 내 서류 원본. note: 뽑은 내용, confirmed 1: 내가 확인해 판단에 씀
     id INTEGER PRIMARY KEY, name TEXT, data BLOB, note TEXT, confirmed INTEGER DEFAULT 0, uploaded_at TEXT
+);
+CREATE TABLE IF NOT EXISTS prep (  -- 지원 준비. documents: [{name, note, kind, doc(내 서류 id), done}] JSON
+    source TEXT, id TEXT, track TEXT, documents TEXT, draft TEXT, updated_at TEXT,
+    PRIMARY KEY (source, id)
 );"""
+SCREEN_BATCH, SCREEN_PER_RUN = 100, 300  # 제목만 보고 가려내기: 한 번에 묶는 제목 수, 한 실행에 볼 제목 수
+NOTICE_FILES = 3  # 공고 하나에서 Claude 로 글자를 옮길 이미지·스캔 파일 수
 ASSESS_PER_RUN = 20  # 한 번 실행에 자격 판단할 공고 수 (건당 20~30초, 작업 스케줄러 10분 제한)
 ASSESS_PARALLEL = 4  # 동시에 부르는 Claude 수
+# 작업 스케줄러가 10분에 끊기 전에 카톡까지 보내도록: 수집 시작 후 이만큼 지나면 새 판단을 시작하지 않고 / 나온 것만 저장하고 넘어감 (초)
+ASSESS_START_UNTIL, ASSESS_WAIT_UNTIL = 6 * 60, 8.5 * 60
 # 처음 만들 때 넣는 '내 정보' 질문. 답이 비어 있으면 웹 '내 정보' 탭에 질문으로 보임
 SKILLS_Q = "다룰 수 있는 개발 언어·프로그램·실무 기술은? (없으면 '없음')"
 PROFILE_SEED = [SKILLS_Q, "출생 연도는?", "병역 사항은? (군필·면제·미필·해당 없음)", "최종 학력과 학위 취득일은?",
@@ -60,6 +70,7 @@ PROFILE_SEED = [SKILLS_Q, "출생 연도는?", "병역 사항은? (군필·면�
                 "보유 자격증은? (없으면 '없음')", "공인 어학 점수는? (없으면 '없음')",
                 "주민등록상 주소지(시·도, 시·군·구)는?", "운전면허가 있나요?",
                 "취업지원(보훈) 대상자인가요?", "장애인으로 등록되어 있나요?"]
+MANUAL = "manual"  # 직접 붙여넣은 공고의 source
 ATTACH_SOURCES = ("narailter", "alio", "cleaneye")
 ATTACH_PER_RUN = 40  # 한 번 실행에 첨부를 받을 공고 수 (작업 스케줄러 10분 제한 안에서)
 ATTACH_MIN_HITS = 2  # 첨부 본문은 길어서 키워드 하나로는 잡음이 많음 → 서로 다른 키워드 2개 이상
@@ -91,17 +102,26 @@ def connect(db_path=DB):
     db = sqlite3.connect(db_path)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
-    have = [c[1] for c in db.execute("PRAGMA table_info(assessments)")]
     # relevant 1: 관심 분야 직무, 0: 단어만 나옴 / requirements: [{kind, name, level, have}] JSON
-    for col, kind in (("relevant", "INTEGER"), ("field", "TEXT"), ("duties", "TEXT"), ("requirements", "TEXT")):
-        if col not in have:
-            db.execute(f"ALTER TABLE assessments ADD COLUMN {col} {kind}")
+    # tracks: 모집 분야별 [{name, eligibility, reason}] JSON / fit: 해 온 일과 가까운 정도 1~5
+    # closes: 공고문에 적힌 접수 마감일 (출처 API 의 마감일이 게시 종료일이라 더 늦은 경우가 있음)
+    # brief: 카톡 표에 넣는 짧은 요약 {분야, 자격, 급여, 접수, 일정} JSON
+    # jobs.screened: Claude 가 제목만 보고 고른 관심 분야 이름, '': 해당 없음, NULL: 아직 안 봄
+    for table, col, kind in (("assessments", "relevant", "INTEGER"), ("assessments", "field", "TEXT"),
+                             ("assessments", "duties", "TEXT"), ("assessments", "requirements", "TEXT"),
+                             ("assessments", "tracks", "TEXT"), ("assessments", "fit", "INTEGER"),
+                             ("assessments", "closes", "TEXT"), ("assessments", "brief", "TEXT"), ("jobs", "screened", "TEXT")):
+        if col not in [c[1] for c in db.execute(f"PRAGMA table_info({table})")]:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
     return db
 
 
 def match_hits(job, f, common=frozenset()):
     """조건 f 에 맞으면 걸린 포함 키워드 목록(포함 키워드가 없으면 []), 안 맞으면 None.
     common: 첨부 본문에 흔히 나오는 키워드 (common_keywords) — 이것만으로는 첨부 매칭으로 치지 않음."""
+    picked = "screened" in job.keys() and bool(job["screened"]) and job["screened"] == f.get("name")
+    if "source" in job.keys() and job["source"] == MANUAL:  # 내가 고른 공고라 지역·경력·제외 조건을 보지 않음
+        return ["직접 추가"] if picked else None
     if f.get("companies"):  # 관심 기관 공고는 키워드·제외·지역·경력과 관계없이 통과
         co = [c for c in f["companies"] if c in (job["company"] or "")]
         if co:
@@ -111,6 +131,8 @@ def match_hits(job, f, common=frozenset()):
     # 회사명은 키워드로 보지 않음: '과학기술정보통신부', '한국방송통신대학교' 같은 기관명이 키워드에 걸림
     text = f"{job['title']} {job['keywords'] or ''}".lower()
     hits = [k for k in f.get("include", []) if k.lower() in text]
+    if f.get("include") and not hits and picked:
+        hits = ["제목을 보고 찾음"]
     if f.get("include") and not hits:
         # 제목에 없으면 첨부 본문에서 (제외 키워드는 제목에만 적용: 본문엔 '전입' 같은 말이 흔함)
         body = (job["attach_text"] or "").lower() if "attach_text" in job.keys() else ""
@@ -223,7 +245,7 @@ def ensure_profile(db):
     db.commit()
 
 
-def assess_jobs(db, filters, limit=ASSESS_PER_RUN):
+def assess_jobs(db, filters, limit=ASSESS_PER_RUN, started=None):
     """조건에 맞는 진행 중 공고 중 아직 판단하지 않은 것을 요약 + 자격 판단 + 필요 역량 추출 (알림 안 보낸 것 먼저).
     Claude 가 물은 새 질문은 '내 정보'에 빈 답으로 추가."""
     ensure_profile(db)
@@ -233,19 +255,52 @@ def assess_jobs(db, filters, limit=ASSESS_PER_RUN):
             AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.source = j.source AND h.id = j.id)
             AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.source = j.source AND a.id = j.id AND a.assessed_at IS NOT NULL)
             ORDER BY j.notified, j.first_seen DESC LIMIT ?""", (limit,)).fetchall()
-    interests = [f["name"] for f in filters if f.get("include")]
-    for i in range(0, len(rows), ASSESS_PARALLEL):
-        # DB 는 이 스레드에서만 씀. 질문·역량 이름은 묶음마다 새로 읽어 같은 뜻이 다른 말로 쌓이지 않게 함
-        asked, names, me = [q for (q,) in db.execute("SELECT question FROM profile")], skill_names(db), profile(db)
-        with ThreadPoolExecutor(ASSESS_PARALLEL) as ex:
-            batch = list(ex.map(lambda r: _assess(dict(r), me, asked, interests, names), rows[i:i + ASSESS_PARALLEL]))
-        for r, res in zip(rows[i:], batch):
+    interests = interest_names(filters)
+    started = started or time.monotonic()
+    # DB 는 이 스레드에서만 씀. 질문·역량 이름은 하나 저장할 때마다 새로 읽어 같은 뜻이 다른 말로 쌓이지 않게 함
+    known = lambda: ([q for (q,) in db.execute("SELECT question FROM profile")], skill_names(db))
+    me, now = profile(db), [known()]
+    def work(r):
+        if time.monotonic() - started > ASSESS_START_UNTIL:
+            return None  # 남은 공고는 다음 실행 때
+        asked, names = now[0]
+        return _assess(dict(r), me, asked, interests, names)
+    done = 0
+    ex = ThreadPoolExecutor(ASSESS_PARALLEL)
+    try:
+        jobs = {ex.submit(work, r): r for r in rows}
+        for f in as_completed(jobs, timeout=max(1, started + ASSESS_WAIT_UNTIL - time.monotonic())):
+            r = jobs[f]
+            try:
+                text, res = f.result() or (r["text"], None)
+            except Exception as e:  # 공고 하나 때문에 나머지 판단이 멈추지 않게
+                print(f"[판단 실패] {r['id']}: {e}", file=sys.stderr)
+                continue
+            if text != r["text"]:  # 이미지 공고문을 새로 읽음
+                db.execute("UPDATE details SET text = ? WHERE source = ? AND id = ?", (text, r["source"], r["id"]))
+                db.commit()
             if res:  # 실패한 공고는 다음 실행 때 다시 시도
                 _save_assessment(db, dict(r), res, filters)
-    return len(rows)
+                now[0] = known()
+                done += 1
+    except TimeoutError:
+        print("[자격 판단] 시간이 다 되어 나머지는 다음 실행 때", file=sys.stderr)
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    return done
 
 
 def _assess(job, me, asked, interests, names):
+    """(첨부 본문, 판단). 판단은 실패하면 None."""
+    job["text"] = _read_notices(job)
+    posting = posting_text(job)
+    return job["text"], posting and summary.assess(job, posting, me, asked, interests, names)
+
+
+def posting_text(job):
+    """공고 페이지와 첨부 본문을 합친 글자. 읽은 게 없으면 None. job 에는 text(첨부 본문)가 있어야 함."""
+    if job["source"] == MANUAL:
+        return job["text"]
     try:
         page = attach.page_text(job)
     except Exception as e:
@@ -253,7 +308,80 @@ def _assess(job, me, asked, interests, names):
         if not job["text"]:
             return None  # 읽은 게 없으면 판단하지 않고 다음 실행 때 다시
         page = ""
-    return summary.assess(job, f"=== 공고 페이지 ===\n{page}\n\n{job['text'] or ''}", me, asked, interests, names)
+    return f"=== 공고 페이지 ===\n{page}\n\n{job['text'] or ''}"
+
+
+def _read_notices(job):
+    """공고문이 이미지나 스캔 PDF 라 글자를 못 읽었으면 다시 받아 Claude 로 옮겨 적은 본문. 실패하면 원래 본문 그대로."""
+    text = job["text"]
+    names = attach.unread(text)[:NOTICE_FILES] if job["source"] in ATTACH_SOURCES else []
+    if not names:
+        return text
+    try:
+        files = dict(attach.download(job))
+    except Exception as e:
+        print(f"[공고문 이미지 실패] {job['id']}: {e}", file=sys.stderr)
+        return text
+    for n in names:
+        try:
+            got = summary.read_notice(n, files[n]) or "(글자 없음)"
+        except (KeyError, ValueError):
+            got = "(읽을 수 없는 파일)"  # 다시 해도 안 되는 것이라 표시해 두고 넘어감
+        except RuntimeError as e:
+            print(f"[공고문 이미지 실패] {job['id']} {n}: {e}", file=sys.stderr)
+            continue
+        text = text.replace(f"=== {n} ===", f"=== {n} ===\n{got[:attach.MAX_TEXT]}", 1)
+    return text
+
+
+def interest_names(filters):
+    return [f["name"] for f in filters if f.get("include")]
+
+
+def screen_titles(db, filters, limit=SCREEN_PER_RUN):
+    """키워드에 안 걸린 진행 중 공고를 제목만 Claude 에 묶어 보여주고, 관심 분야 직무면 조건에 맞는 것으로 바꿈."""
+    interests = interest_names(filters)
+    rows = [dict(r) for r in db.execute(
+        """SELECT * FROM jobs WHERE matched = 0 AND screened IS NULL
+           AND (deadline IS NULL OR deadline >= date('now', 'localtime')) ORDER BY first_seen DESC LIMIT ?""", (limit,))]
+    if not rows or not interests:
+        return 0
+    db.execute("INSERT OR IGNORE INTO meta VALUES ('interests', ?)", (json.dumps(interests, ensure_ascii=False),))
+    def ask(batch):
+        try:
+            return summary.screen([(r["company"], html.unescape(r["title"])) for r in batch], interests)
+        except RuntimeError as e:
+            print(f"[제목 확인 실패] {e}", file=sys.stderr)
+            return None  # 다음 실행 때 다시
+    batches = [rows[i:i + SCREEN_BATCH] for i in range(0, len(rows), SCREEN_BATCH)]
+    found = 0
+    with ThreadPoolExecutor(ASSESS_PARALLEL) as ex:
+        for batch, picked in zip(batches, ex.map(ask, batches)):
+            if picked is None:
+                continue
+            for i, r in enumerate(batch):
+                r["screened"] = picked.get(i, "")
+                hit = bool(r["screened"]) and any(matches(r, f) for f in filters)  # 제외·지역·경력 조건은 그대로 적용
+                found += hit
+                db.execute("UPDATE jobs SET screened = ?, matched = ? WHERE source = ? AND id = ?",
+                           (r["screened"], int(hit), r["source"], r["id"]))
+    db.commit()
+    return found
+
+
+def add_manual(db, info, text, url, res, filters):
+    """직접 붙여넣은 공고를 저장하고 id 를 돌려줌. 카톡 알림은 보내지 않음."""
+    job_id = uuid.uuid4().hex[:12]
+    now = datetime.now(timezone.utc).isoformat()
+    names = interest_names(filters)
+    field = res["field"] if res["field"] in names else names[0] if names else ""
+    db.execute("""INSERT INTO jobs (source, id, company, title, location, url, posted_at, deadline, first_seen, matched, notified, screened)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)""",
+               (MANUAL, job_id, info["company"] or "회사 이름 없음", info["title"] or "제목 없음", info["location"], url,
+                datetime.now().date().isoformat(), info["deadline"], now, field))
+    db.execute("INSERT INTO details (source, id, fetched_at, text) VALUES (?, ?, ?, ?)", (MANUAL, job_id, now, text))
+    _save_assessment(db, {"source": MANUAL, "id": job_id, "company": info["company"] or ""}, res, filters)
+    return job_id
 
 
 def skill_names(db, limit=100):
@@ -267,12 +395,13 @@ def _save_assessment(db, job, res, filters):
     dump = lambda v: json.dumps(v, ensure_ascii=False)
     now = datetime.now(timezone.utc).isoformat()
     db.execute("UPDATE details SET summary = ? WHERE source = ? AND id = ?", (res["summary"], job["source"], job["id"]))
-    watched = any(c in job["company"] for f in filters for c in f.get("companies", []))  # 관심 기관은 항상 관련
+    # 관심 기관과 직접 추가한 공고는 항상 관련
+    watched = job["source"] == MANUAL or any(c in job["company"] for f in filters for c in f.get("companies", []))
     db.execute("""INSERT OR REPLACE INTO assessments (source, id, eligibility, reason, questions, assessed_at,
-                                                      relevant, field, duties, requirements)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                                      relevant, field, duties, requirements, tracks, fit, closes, brief)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                (job["source"], job["id"], res["eligibility"], res["reason"], dump(res["questions"]), now,
-                int(res["relevant"] or watched), res["field"], res["duties"], dump(res["requirements"])))
+                int(res["relevant"] or watched), res["field"], res["duties"], dump(res["requirements"]), dump(res["tracks"]), res["fit"], res["deadline"], dump(res["brief"])))
     db.executemany("INSERT OR IGNORE INTO profile (question) VALUES (?)", [(q,) for q in res["questions"]])
     db.commit()
 
@@ -291,13 +420,13 @@ def answer(db, question, text):
 
 
 def add_assessment(db, jobs):
-    """각 job 에 summary, eligibility, reason, questions 를 채움 (카톡 메시지용)."""
+    """각 job 에 summary, eligibility, reason, questions, brief 를 채움 (카톡 메시지용)."""
     for j in jobs:
-        row = db.execute("""SELECT d.summary, a.eligibility, a.reason, a.questions FROM jobs j
+        row = db.execute("""SELECT d.summary, a.eligibility, a.reason, a.questions, a.brief FROM jobs j
                             LEFT JOIN details d USING (source, id) LEFT JOIN assessments a USING (source, id)
                             WHERE j.source = ? AND j.id = ?""", (j["source"], j["id"])).fetchone()
         j.update(summary=row["summary"], eligibility=row["eligibility"], reason=row["reason"],
-                 questions=json.loads(row["questions"] or "[]"))
+                 questions=json.loads(row["questions"] or "[]"), brief=json.loads(row["brief"] or "{}"))
 
 
 def _norm(s):
@@ -341,6 +470,13 @@ def store(db, jobs, filters):
 def rematch(db, filters):
     """조건이 바뀌면 저장된 공고 전체의 matched 를 다시 계산."""
     common = refresh_common(db, filters)  # 포함 키워드가 바뀌었을 수 있음
+    names = interest_names(filters)
+    marks = ",".join("?" * len(names))
+    db.execute(f"UPDATE jobs SET screened = ? WHERE source = ? AND screened NOT IN ({marks})", (names[0] if names else "", MANUAL, *names))
+    old = db.execute("SELECT value FROM meta WHERE key = 'interests'").fetchone()
+    if old and set(json.loads(old[0])) != set(names):  # 관심 분야가 바뀌면 제목을 다시 봄 (아직 유효한 결과는 남김)
+        db.execute(f"UPDATE jobs SET screened = NULL WHERE source != ? AND screened NOT IN ({marks})", (MANUAL, *names))
+    db.execute("INSERT OR REPLACE INTO meta VALUES ('interests', ?)", (json.dumps(names, ensure_ascii=False),))
     rows = with_text(db, db.execute("SELECT * FROM jobs").fetchall())
     db.executemany("UPDATE jobs SET matched = ? WHERE source = ? AND id = ?",
                    [(int(any(matches(r, f, common) for f in filters)), r["source"], r["id"]) for r in rows])
@@ -364,6 +500,7 @@ def pending(db):
 
 def main(db_path=DB):
     """한 번 수집. 결과 요약을 돌려준다 (웹의 '지금 수집' 버튼도 이걸 부름)."""
+    started = time.monotonic()
     load_env()
     cfg = load_config()
     db = connect(db_path)
@@ -376,13 +513,18 @@ def main(db_path=DB):
             errors[src.__name__.split(".")[-1]] = str(e)
             print(f"[{src.__name__}] 실패: {e}", file=sys.stderr)
     added = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] - before
+    try:  # 첨부보다 먼저: 여기서 고른 공고의 첨부를 우선 받고 원본도 보관
+        print(f"제목에서 찾음 {screen_titles(db, cfg['filter'])}건")
+    except Exception as e:
+        errors["screen"] = str(e)
+        print(f"[제목 확인] 실패: {e}", file=sys.stderr)
     try:
         print(f"첨부 확인 {fetch_attachments(db, cfg['filter'])}건")
     except Exception as e:  # 첨부 단계가 실패해도 제목 매칭 알림은 나감
         errors["attachments"] = str(e)
         print(f"[첨부] 실패: {e}", file=sys.stderr)
     try:  # 요약·자격 판단은 카톡이 꺼져 있어도 만들어 웹에 보여줌
-        print(f"자격 판단 {assess_jobs(db, cfg['filter'])}건")
+        print(f"자격 판단 {assess_jobs(db, cfg['filter'], started=started)}건")
     except Exception as e:
         errors["assess"] = str(e)
         print(f"[자격 판단] 실패: {e}", file=sys.stderr)
@@ -405,6 +547,6 @@ def main(db_path=DB):
 
 if __name__ == "__main__":
     if sys.stdout is None:  # pythonw(작업 스케줄러, 창 없음)로 실행되면 출력을 로그 파일로
-        sys.stdout = sys.stderr = open(ROOT / "collect.log", "a", encoding="utf-8")
+        sys.stdout = sys.stderr = open(ROOT / "collect.log", "a", encoding="utf-8", buffering=1)
         print(f"--- {datetime.now():%Y-%m-%d %H:%M}")
     main()

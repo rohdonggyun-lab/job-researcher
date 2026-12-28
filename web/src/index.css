@@ -108,3 +108,16 @@ button.sort span { color: #8c959f; font-size: 11px; }
 .skills ul { margin: 6px 0; padding-left: 18px; font-size: 13px; }
 .subtabs { display: flex; gap: 4px; margin-bottom: 12px; }
 .upload { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.badge.manual { background: #f3e8ff; color: #7e22ce; }
+.tracks { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.fit { font-size: 12px; color: #1a7f37; }
+.today, .prep { max-width: 860px; }
+.today h2, .prep h2 { font-size: 17px; margin: 20px 0 8px; }
+.paste summary { cursor: pointer; font-weight: 600; }
+.paste > textarea, .prep textarea, .profile > textarea { width: 100%; resize: vertical; }
+.paste > :not(summary) { margin-top: 8px; }
+.paste > input { display: block; width: 100%; }
+.paste .result { border-top: 1px solid var(--line); padding-top: 10px; }
+.check { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.check .muted { font-size: 12px; }
+.prep .check + button { margin-top: 10px; }

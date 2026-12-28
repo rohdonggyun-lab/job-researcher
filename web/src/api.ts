@@ -1,3 +1,5 @@
+export type Eligibility = '가능' | '미달' | '확인 필요'
+
 export type Job = {
   source: string
   id: string
@@ -24,13 +26,17 @@ export type Job = {
   has_text: boolean
   /** 내 정보와 비교한 지원 자격 판단 (조건에 맞는 공고만, 아직 안 했으면 null) */
   assessment: {
-    eligibility: '가능' | '미달' | '확인 필요'
+    eligibility: Eligibility
     reason: string
     questions: string[]
     /** 가장 가까운 관심 분야, 실제로 하는 일, 필요한 역량 (이 기능 전에 판단한 공고는 비어 있음) */
     field: string | null
     duties: string | null
     requirements: Requirement[]
+    /** 한 공고의 모집 분야별 판단 (관심 분야와 관련된 것만) */
+    tracks: { name: string; eligibility: Eligibility; reason: string }[]
+    /** 지원할 분야의 일이 해 온 일과 가까운 정도 1~5 */
+    fit: number | null
   } | null
 }
 
@@ -48,6 +54,8 @@ export type ProfileItem = { question: string; answer: string | null; asked_by: s
 
 /** 내 서류. confirmed 가 false 면 note 는 Claude 가 뽑은 초안이고, 아직 판단에 쓰지 않음 */
 export type Doc = { id: number; name: string; size: number; note: string | null; confirmed: boolean; uploaded_at: string }
+/** 제출서류 하나. doc: 그대로 낼 수 있는 내 서류 id */
+export type PrepDoc = { name: string; note: string; kind: '작성' | '발급'; doc: number | null; done: boolean }
 export const docUrl = (d: Doc) => `/api/documents/${d.id}/file`
 
 export const fileUrl = (j: Job, name: string) =>
@@ -72,7 +80,7 @@ export type Config = {
 
 export type CollectResult = { added: number; matched_unnotified: number; errors: Record<string, string> }
 
-export const SOURCE_NAMES: Record<string, string> = { saramin: '사람인', alio: '잡알리오', narailter: '나라일터', cleaneye: '클린아이' }
+export const SOURCE_NAMES: Record<string, string> = { saramin: '사람인', alio: '잡알리오', narailter: '나라일터', cleaneye: '클린아이', manual: '직접 추가' }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...init })
@@ -83,7 +91,31 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return r.json()
 }
 
+const prepUrl = (j: Job) => `/api/jobs/${j.source}/${encodeURIComponent(j.id)}/prep`
+
+function base64(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onload = () => resolve((r.result as string).split(',')[1] ?? '')
+    r.onerror = () => reject(new Error(`${f.name}을(를) 읽지 못했어요`))
+    r.readAsDataURL(f)
+  })
+}
+
 export const api = {
+  addManual: async (text: string, url: string, files: File[]) => {
+    const encoded = await Promise.all(files.map(async (f) => ({ name: f.name, data: await base64(f) })))
+    return req<{ id: string }>('/api/manual', { method: 'POST', body: JSON.stringify({ text, url, files: encoded }) })
+  },
+  prep: (j: Job) => req<{ track: string | null; documents: PrepDoc[]; draft: string }>(prepUrl(j)),
+  savePrep: (j: Job, documents: PrepDoc[], draft: string) =>
+    req(prepUrl(j), { method: 'PUT', body: JSON.stringify({ documents, draft }) }),
+  makeChecklist: (j: Job, track: string) =>
+    req<{ documents: PrepDoc[] }>(`${prepUrl(j)}/checklist`, { method: 'POST', body: JSON.stringify({ track }) }),
+  makeDraft: (j: Job, track: string) =>
+    req<{ draft: string }>(`${prepUrl(j)}/draft`, { method: 'POST', body: JSON.stringify({ track }) }),
+  experience: () => req<{ text: string }>('/api/experience'),
+  saveExperience: (text: string) => req('/api/experience', { method: 'PUT', body: JSON.stringify({ text }) }),
   jobs: (includeClosed: boolean) => req<Job[]>(`/api/jobs?include_closed=${includeClosed}`),
   statuses: () => req<string[]>('/api/statuses'),
   setApplication: (j: Job, status: string | null, memo: string) =>

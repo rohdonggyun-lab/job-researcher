@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
-import { api, dday, fileUrl, SOURCE_NAMES, textUrl, type Job } from './api'
+import { api, dday, SOURCE_NAMES, type Job } from './api'
+import JobDetails, { JobLink } from './JobDetails'
+import PasteJob from './PasteJob'
 
 type SortKey = 'source' | 'location' | 'deadline' | 'status'
 
@@ -10,9 +12,10 @@ type Props = {
   includeClosed: boolean
   setIncludeClosed: (v: boolean) => void
   onChange: () => void
+  onPrep: (j: Job) => void
 }
 
-export default function JobsTab({ jobs, loading, statuses, includeClosed, setIncludeClosed, onChange }: Props) {
+export default function JobsTab({ jobs, loading, statuses, includeClosed, setIncludeClosed, onChange, onPrep }: Props) {
   const [q, setQ] = useState('')
   const [source, setSource] = useState('')
   const [profile, setProfile] = useState('matched') // matched | all | 조건 이름
@@ -75,6 +78,7 @@ export default function JobsTab({ jobs, loading, statuses, includeClosed, setInc
 
   return (
     <section>
+      <PasteJob jobs={jobs} onChange={onChange} onPrep={onPrep} />
       <div className="toolbar">
         <input
           type="search"
@@ -132,7 +136,7 @@ export default function JobsTab({ jobs, loading, statuses, includeClosed, setInc
               <td><span className={`badge ${j.source}`}>{SOURCE_NAMES[j.source] ?? j.source}</span></td>
               <td>{j.company}</td>
               <td>
-                <a href={j.url} target="_blank" rel="noreferrer">{j.title}</a>
+                <JobLink job={j} />
                 <div className="tags">
                   {j.profiles.map((p) => (
                     <span key={p.name} className="tag" title="이 조건에 걸린 키워드">
@@ -140,45 +144,7 @@ export default function JobsTab({ jobs, loading, statuses, includeClosed, setInc
                     </span>
                   ))}
                 </div>
-                {j.assessment && (
-                  <div className={`elig ${j.assessment.eligibility === '가능' ? 'ok' : j.assessment.eligibility === '미달' ? 'no' : 'ask'}`}>
-                    {j.assessment.eligibility === '가능' ? '지원 가능' : j.assessment.eligibility === '미달' ? '자격 미달' : '확인 필요'}
-                    {j.assessment.reason && ` · ${j.assessment.reason}`}
-                    {j.assessment.questions.length > 0 && ` (내 정보 탭에서 답하면 다시 판단해요)`}
-                  </div>
-                )}
-                {j.summary && <pre className="summary">{j.summary}</pre>}
-                {j.assessment && (j.assessment.duties || j.assessment.requirements.length > 0) && (
-                  <details className="reqs">
-                    <summary>하는 일과 필요 역량</summary>
-                    {j.assessment.duties && <pre className="summary">{j.assessment.duties}</pre>}
-                    {(['필수', '우대', '업무'] as const).map((level) => {
-                      const rs = j.assessment!.requirements.filter((r) => r.level === level)
-                      return rs.length > 0 && (
-                        <div key={level}>
-                          <b>{level}</b>{' '}
-                          {rs.map((r) => (
-                            <span key={r.kind + r.name} className={`req ${r.have === null ? '' : r.have ? 'ok' : 'no'}`}>
-                              {r.have === null ? '' : r.have ? '✓ ' : '✗ '}{r.name}
-                            </span>
-                          ))}
-                        </div>
-                      )
-                    })}
-                  </details>
-                )}
-                {(j.files.length > 0 || j.has_text) && (
-                  <div className="files">
-                    {j.files.map((f) =>
-                      f.saved ? (
-                        <a key={f.name} href={fileUrl(j, f.name)} target="_blank" rel="noreferrer">{f.name}</a>
-                      ) : (
-                        <span key={f.name} className="muted" title="원본은 공고 페이지에서 받을 수 있어요">{f.name}</span>
-                      ),
-                    )}
-                    {j.has_text && <a href={textUrl(j)} target="_blank" rel="noreferrer">본문 글자 보기</a>}
-                  </div>
-                )}
+                <JobDetails job={j} />
               </td>
               <td>{j.location}</td>
               <td><Deadline deadline={j.deadline} /></td>
@@ -189,6 +155,7 @@ export default function JobsTab({ jobs, loading, statuses, includeClosed, setInc
                 </select>
               </td>
               <td>
+                {j.assessment && <button className="link" onClick={() => onPrep(j)}>지원 준비</button>}
                 <button className="link" onClick={() => toggleHidden(j)}>
                   {j.hidden ? '되돌리기' : '관심없음'}
                 </button>

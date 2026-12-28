@@ -51,7 +51,7 @@ class Pipeline(unittest.TestCase):
         db.execute("DELETE FROM hidden")
         db.execute("UPDATE jobs SET notified = 1")
         self.assertEqual(collect.pending(db), [])
-        collect.rematch(db, [{"include": ["인턴"]}])  # 조건이 바뀌면 matched 재계산
+        collect.rematch(db, [{"name": "인턴", "include": ["인턴"]}])  # 조건이 바뀌면 matched 재계산
         self.assertEqual([r["id"] for r in db.execute("SELECT id FROM jobs WHERE matched = 1")], ["2"])
 
     def test_alio_parse_and_filter(self):
@@ -215,6 +215,139 @@ class Pipeline(unittest.TestCase):
                 self.assertEqual(collect.profile(connect()), [])
             gc.collect()  # 남은 DB 연결을 닫아야 윈도우에서 임시 폴더가 지워짐
 
+    def test_tracks(self):
+        import json
+        import summary
+        t = lambda name, e: {"name": name, "eligibility": e, "reason": f"{name} 이유"}
+        base = {"summary": "s", "relevant": True, "eligibility": "미달", "reason": "x", "questions": ["q?"], "fit": 4,
+                "deadline": "2099-01-06", "tracks": [t("개발", "미달"), t("홍보", "확인 필요"), t("무효", "아마도"), "x"]}
+        res = summary.parse(json.dumps(base))
+        self.assertEqual([x["name"] for x in res["tracks"]], ["개발", "홍보"])
+        # 전체 판단은 분야별 판단 중 가장 좋은 것을 따름
+        self.assertEqual((res["eligibility"], res["reason"], res["questions"]), ("확인 필요", "홍보 이유", ["q?"]))
+        self.assertEqual((res["fit"], res["deadline"]), (4, "2099-01-06"))
+        bad = summary.parse(json.dumps({**base, "fit": 9, "deadline": "채용 시까지", "relevant": False}))
+        self.assertEqual((bad["fit"], bad["deadline"], bad["tracks"]), (None, None, []))
+
+    def test_screen_titles(self):
+        import summary
+        db = collect.connect(":memory:")
+        for i, title in enumerate(["AI경력직 채용", "AI경력직 인턴", "조리사 채용"]):
+            db.execute("INSERT INTO jobs (source, id, company, title, matched, first_seen) VALUES ('alio', ?, '기관', ?, 0, ?)", (str(i), title, 9 - i))
+        f = [{"name": "개발", "include": ["백엔드"], "exclude": ["인턴"]}]
+        with unittest.mock.patch.object(summary, "_claude", side_effect=RuntimeError("한도")):
+            self.assertEqual(collect.screen_titles(db, f), 0)  # 실패하면 다음 실행 때 다시
+        with unittest.mock.patch.object(summary, "_claude", return_value='{"picked": {"0": "개발", "1": "개발", "2": "없는 분야", "99": "개발"}}') as m:
+            self.assertEqual(collect.screen_titles(db, f), 1)
+            self.assertEqual(collect.screen_titles(db, f), 0)  # 본 제목은 다시 묻지 않음
+        self.assertEqual(m.call_count, 1)
+        matched = lambda: [r[0] for r in db.execute("SELECT id FROM jobs WHERE matched = 1")]
+        self.assertEqual(matched(), ["0"])  # 제외 키워드는 그대로 적용
+        collect.rematch(db, f)
+        self.assertEqual(matched(), ["0"])  # 조건을 저장해도 유지
+        collect.rematch(db, [{**f[0], "name": "IT"}])  # 관심 분야가 바뀌면 다시 볼 대상
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs WHERE screened IS NULL").fetchone()[0], 3)
+
+    def test_assess_time_limit(self):
+        import json, summary, threading, time
+        db = collect.connect(":memory:")
+        for i in "12":
+            db.execute("INSERT INTO jobs (source, id, company, title, matched) VALUES ('alio', ?, '기관', '공고', 1)", (i,))
+            db.execute("INSERT INTO details (source, id, text) VALUES ('alio', ?, '본문')", (i,))
+        res = summary.parse(json.dumps({"summary": "s", "relevant": True, "eligibility": "가능"}))
+        stuck = threading.Event()
+        def assess(job, *a):
+            if job["id"] == "1":
+                stuck.wait(5)
+            return res
+        with unittest.mock.patch.object(collect.attach, "page_text", return_value=""), \
+             unittest.mock.patch.object(summary, "assess", assess):
+            t = time.monotonic()
+            with unittest.mock.patch.object(collect, "ASSESS_WAIT_UNTIL", 1):
+                self.assertEqual(collect.assess_jobs(db, []), 1)  # 하나가 멈춰도 나온 것은 저장하고
+            self.assertLess(time.monotonic() - t, 4)  # 카톡 단계로 넘어감
+            stuck.set()
+            self.assertEqual(collect.assess_jobs(db, [], started=t - 9999), 0)  # 시간이 지났으면 새로 시작하지 않음
+            self.assertEqual(collect.assess_jobs(db, []), 1)  # 다음 실행 때 이어서
+
+    def test_notice_images(self):
+        import attach, summary
+        text = "=== 공고문.jpg ===\n\n\n=== 입사지원서.pdf ===\n\n\n=== 안내.pdf ===\n글자 있음\n\n=== 양식.hwp ===\n"
+        self.assertEqual(attach.unread(text), ["공고문.jpg"])
+        self.assertEqual(attach.unread(None), [])
+        job = {"source": "alio", "id": "1", "text": text}
+        with unittest.mock.patch.object(attach, "download", return_value=[("공고문.jpg", b"x")]), \
+             unittest.mock.patch.object(summary, "read_notice", return_value="AI 개발자 모집"):
+            got = collect._read_notices(job)
+        self.assertIn("=== 공고문.jpg ===\nAI 개발자 모집", got)
+        self.assertEqual(attach.unread(got), [])  # 한 번 읽으면 다시 받지 않음
+        with unittest.mock.patch.object(attach, "download", side_effect=OSError("끊김")):
+            self.assertEqual(collect._read_notices(job), text)
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (1000, 6000)).save(buf, "PNG")
+        self.assertEqual(len(summary._image(buf.getvalue())), 5)  # 긴 공고 이미지는 잘라서 보냄
+
+    def test_manual_and_prep(self):
+        import base64, gc, json, os, tempfile
+        from fastapi.testclient import TestClient
+        import server, summary
+        answer = {"summary": "분야: PD 1명", "relevant": False, "eligibility": "가능", "reason": "", "field": "영상", "fit": 5,
+                  "tracks": [{"name": "PD", "eligibility": "가능", "reason": "경력 충족"}],
+                  "company": "숏폼회사", "title": "PD 채용", "location": "서울", "deadline": "2099-01-01"}
+        f = [{"name": "영상", "include": ["영상"], "exclude": ["PD"], "locations": ["부산"]}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.db")
+            real = collect.connect
+            connect = lambda *_: real(path)
+            with unittest.mock.patch.object(collect, "connect", connect), \
+                 unittest.mock.patch.object(collect, "load_config", lambda: {"filter": f}), \
+                 unittest.mock.patch.object(summary, "read_notice", lambda n, d: "캡처 글자"), \
+                 unittest.mock.patch.object(summary, "_claude", return_value=json.dumps(answer)) as claude:
+                c = TestClient(server.app)
+                text = "숏폼 PD를 모집합니다. 자격: 영상 제작 경력 1년 이상, 마감 1월 1일"
+                self.assertEqual(c.post("/api/manual", json={"text": text, "url": "javascript:alert(1)"}).status_code, 400)
+                self.assertEqual(c.post("/api/manual", json={"text": "짧음"}).status_code, 400)
+                claude.return_value = "모르겠어요"
+                self.assertEqual(c.post("/api/manual", json={"text": text}).status_code, 502)
+                self.assertEqual(c.get("/api/jobs").json(), [])  # 판단에 실패하면 남기지 않음
+                claude.return_value = json.dumps(answer)
+                r = c.post("/api/manual", json={"text": text, "files": [{"name": "a.png", "data": base64.b64encode(b"x").decode()}]})
+                [job] = c.get("/api/jobs").json()
+                self.assertEqual((job["id"], job["company"], job["deadline"]), (r.json()["id"], "숏폼회사", "2099-01-01"))
+                # 내가 고른 공고라 제외 키워드·지역 조건과 관계없이 조건에 맞는 공고로 남고, 카톡은 안 보냄
+                collect.rematch(connect(), f)
+                self.assertEqual(c.get("/api/jobs").json()[0]["profiles"], [{"name": "영상", "hits": ["직접 추가"]}])
+                self.assertEqual(collect.pending(connect()), [])
+                self.assertIn("캡처 글자", c.get(f"/api/jobs/manual/{job['id']}/text").text)
+
+                db = connect()
+                db.execute("INSERT INTO documents (id, name, note, confirmed) VALUES (7, '홍길동_자격증.pdf', '자격증: 가', 1)")
+                db.commit()
+                url = f"/api/jobs/manual/{job['id']}/prep"
+                claude.return_value = json.dumps({"documents": [{"name": "자격증 사본", "kind": "발급", "doc": 1},
+                                                                {"name": "이력서", "kind": "작성", "doc": 5}, "x"]})
+                docs = c.post(url + "/checklist", json={"track": "PD"}).json()["documents"]
+                self.assertEqual([(d["name"], d["doc"]) for d in docs], [("자격증 사본", 7), ("이력서", None)])
+                self.assertNotIn("홍길동", claude.call_args.args[1])  # 파일 이름은 보내지 않음
+                c.put(url, json={"documents": [{**docs[0], "done": True}, docs[1]], "draft": ""})
+                self.assertEqual([d["done"] for d in c.post(url + "/checklist", json={}).json()["documents"]], [True, False])
+                c.put("/api/experience", json={"text": "숏폼 30편 제작"})
+                self.assertFalse(any("숏폼 30편" in a for _, a in collect.profile(connect())))  # 자격 판단에는 쓰지 않음
+                claude.return_value = "군말 <초안>\n지원 동기\n</초안> 군말"
+                self.assertEqual(c.post(url + "/draft", json={"track": "PD"}).json()["draft"], "지원 동기")
+                self.assertIn("숏폼 30편 제작", claude.call_args.args[1])
+                self.assertEqual(c.get(url).json()["draft"], "지원 동기")
+                self.assertEqual(c.get("/api/jobs/alio/none/prep").json()["documents"], [])
+                self.assertEqual(c.post("/api/jobs/alio/none/prep/draft", json={}).status_code, 404)
+                # 공고문의 접수 마감일이 출처의 마감일보다 이르면 그 날을 보여줌
+                db.execute("UPDATE assessments SET closes = '2098-12-01'")
+                db.commit()
+                self.assertEqual(c.get("/api/jobs").json()[0]["deadline"], "2098-12-01")
+                db.close()
+            gc.collect()
+
     def test_attachment_text(self):
         import io, struct, zipfile
         import attach
@@ -228,13 +361,18 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(attach.extract("x.zip", b"PK"), "")
 
     def test_job_message(self):
-        j = {"company": "기관", "title": "직원 채용", "hits": ["유튜브 (첨부)", "홍보 (첨부)"],
-             "attach_text": "주요 업무는 유튜브 채널 운영입니다", "summary": "분야: 홍보 1명\n" + "자격: 긴 줄\n" * 40}
-        text = kakao.build_job_text(j)
-        self.assertLessEqual(len(text), kakao.TEXT_LIMIT)
-        self.assertIn("[첨부에서 발견]", text)
-        self.assertIn("분야: 홍보 1명", text)
-        self.assertNotIn("[첨부에서 발견]", kakao.build_job_text({**j, "hits": ["홍보"]}))
+        import json, summary
+        j = {"company": "기관", "title": "직원 채용", "url": "https://x", "hits": ["유튜브 (첨부)", "홍보 (첨부)"],
+             "attach_text": "주요 업무는 유튜브 채널 운영입니다", "summary": "분야: 홍보 1명\n자격: " + "긴 줄" * 40}
+        table = lambda m: {i["item"]: i["item_op"] for i in m["item_content"]["items"]}
+        m = kakao.build_job(j)
+        self.assertIn("[첨부에서 발견]", m["content"]["description"])
+        self.assertEqual(table(m)["분야"], "홍보 1명")
+        self.assertEqual(len(table(m)["자격"]), 25)  # 칸을 넘치면 자름
+        res = summary.parse(json.dumps({"summary": "s", "relevant": True, "eligibility": "가능", "brief": {"급여": " 연 4천 ", "기타": "x", "일정": 3}}))
+        m = kakao.build_job({**j, "eligibility": "가능", "reason": "경력 충족", "brief": res["brief"]})
+        self.assertEqual((table(m), m["item_content"]["sum_op"], m["content"]["description"]), ({"급여": "연 4천"}, "✅ 지원 가능", "경력 충족"))
+        self.assertEqual(table(kakao.build_job({**j, "summary": None, "deadline": "2099-01-01"}))["마감"], "2099-01-01")
 
     def test_assessment(self):
         import summary
@@ -266,17 +404,18 @@ class Pipeline(unittest.TestCase):
         jobs = [{"source": "alio", "id": "1"}]
         collect.add_assessment(db, jobs)
         self.assertEqual((jobs[0]["eligibility"], jobs[0]["summary"]), ("확인 필요", "분야: 홍보 1명"))
-        self.assertIn("❓ 확인 필요", kakao.build_job_text({**jobs[0], "company": "기관", "title": "제목"}))
+        self.assertEqual(kakao.build_job({**jobs[0], "company": "기관", "title": "제목", "url": ""})["item_content"]["sum_op"], "❓ 확인 필요")
         collect.answer(db, q, "군필")  # 답하면 그 질문을 물은 공고는 다시 판단 대상
         self.assertEqual(db.execute("SELECT COUNT(*) FROM assessments").fetchone()[0], 0)
         self.assertIn((q, "군필"), collect.profile(db))
 
     def test_message_fits_kakao_limit(self):
-        jobs = [{"company": f"회사{i}", "title": "아주 긴 공고 제목 " * 3} for i in range(30)]
-        text = kakao.build_text(jobs)
-        self.assertLessEqual(len(text), kakao.TEXT_LIMIT)
-        self.assertTrue(text.startswith("새 공고 30건"))
-        self.assertIn("외", text)
+        jobs = [{"company": f"회사{i}", "title": "아주 긴 공고 제목 " * 3, "url": "https://x"} for i in range(30)]
+        m = kakao.build_list(jobs)
+        self.assertEqual(m["content"]["title"], "새 공고 30건 더")
+        self.assertEqual(len(m["item_content"]["items"]), 5)
+        self.assertTrue(all(len(i["item"]) <= 6 and len(i["item_op"]) <= 25 for i in m["item_content"]["items"]))
+        self.assertEqual(m["item_content"]["sum_op"], "25건 더 있음")
 
 
 if __name__ == "__main__":
